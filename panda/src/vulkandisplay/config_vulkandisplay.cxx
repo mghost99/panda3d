@@ -151,11 +151,17 @@ ConfigVariableBool vulkan_dlss
 ConfigVariableString dlss_runtime_dir
 ("dlss-runtime-dir", "",
  PRC_DESC("An additional directory to search for the DLSS runtime library "
-          "(libnvidia-ngx-dlss.so), besides the driver's directory and the "
-          "application's directory."));
+          "(nvngx_dlss.dll on Windows, libnvidia-ngx-dlss.so elsewhere), "
+          "besides the driver's directory and the application's directory."));
 
 ConfigVariableString dlss_data_dir
-("dlss-data-dir", "$HOME/.cache/panda3d-dlss",
+#if defined(_WIN32)
+("dlss-data-dir", "$LOCAL_APPDATA/panda3d-dlss",
+#elif defined(__APPLE__)
+("dlss-data-dir", "$HOME/Library/Caches/panda3d-dlss",
+#else
+("dlss-data-dir", "$XDG_CACHE_HOME/panda3d-dlss",
+#endif
  PRC_DESC("A writable directory in which DLSS stores its logs and "
           "per-application data."));
 
