@@ -119,15 +119,6 @@ begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region, bool
   VulkanCommandBuffer &cmd = vkgsg->_render_cmd;
   nassertr((VkCommandBuffer)cmd != VK_NULL_HANDLE, false);
 
-  // Give the application a chance to record commands for this output, while
-  // no rendering pass is open.  This is skipped when resuming the rendering
-  // pass after a compute dispatch.
-  if (!resume) {
-    if (GraphicsOutput *output = dynamic_cast<GraphicsOutput *>(region)) {
-      vkgsg->run_pre_render_pass(output);
-    }
-  }
-
   // Count the color attachments so that we can size the array.
   size_t num_color = 0;
   for (const Attachment &attach : _attachments) {

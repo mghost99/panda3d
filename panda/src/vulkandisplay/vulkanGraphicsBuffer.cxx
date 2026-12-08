@@ -143,6 +143,10 @@ begin_frame(FrameMode mode, Thread *current_thread) {
   }*/
 
   // Now that we have a command buffer, start our render pass.
+  // Give the application a chance to record commands for this output, while
+  // no rendering pass is open.
+  vkgsg->run_pre_render_pass(this);
+
   return _framebuffer.begin_rendering(vkgsg, this);
 }
 
