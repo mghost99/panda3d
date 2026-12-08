@@ -259,6 +259,14 @@ ConfigVariableBool cache_generated_shaders
  PRC_DESC("Set this true to cause all generated shaders to be cached in "
           "memory.  This is useful to prevent unnecessary recompilation."));
 
+ConfigVariableBool cache_generated_shaders_on_disk
+("cache-generated-shaders-on-disk", true,
+ PRC_DESC("Set this true to store the compiled form of shaders created "
+          "from strings, including those made by the shader generator, in "
+          "the model cache, so that they need not be compiled again in a "
+          "later session.  This has no effect if model-cache-dir is not "
+          "set."));
+
 ConfigVariableBool vertices_float64
 ("vertices-float64", false,
  PRC_DESC("When this is true, the default float format for vertices "

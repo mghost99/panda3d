@@ -25,6 +25,12 @@
 #include "shaderCompilerRegistry.h"
 #include "shaderCompiler.h"
 #include "shaderInputBinding.h"
+#include "bam.h"
+#include "bamReader.h"
+#include "bamWriter.h"
+#include "datagramInputFile.h"
+#include "datagramOutputFile.h"
+#include "trueClock.h"
 
 using std::istream;
 using std::ostream;
@@ -1020,6 +1026,111 @@ load_compute(SourceLanguage lang, const Filename &fn,
 }
 
 /**
+ * Returns the filename under which a shader created from the given source is
+ * stored in the model cache, or an empty Filename if it should not be cached.
+ */
+static Filename
+get_generated_shader_cache_filename(Shader::SourceLanguage lang,
+                                    const Shader::ShaderFile &body,
+                                    const CompilerOptions &options) {
+  if (!cache_generated_shaders_on_disk) {
+    return Filename();
+  }
+  BamCache *cache = BamCache::get_global_ptr();
+  if (!cache->get_active() || cache->get_root().empty()) {
+    return Filename();
+  }
+
+  Datagram dg;
+  dg.add_uint8((uint8_t)lang);
+  body.write_datagram(dg);
+
+  // We cannot detect changes to included files, so don't cache shaders that
+  // include other files.
+  std::string source((const char *)dg.get_data(), dg.get_length());
+  if (source.find("#include") != std::string::npos ||
+      source.find("#pragma include") != std::string::npos) {
+    return Filename();
+  }
+
+  std::ostringstream strm;
+  options.output(strm);
+  options.write_defines(strm);
+  dg.add_string(strm.str());
+
+  // This should be changed whenever the compiled representation changes.
+  dg.add_string("gensho-1");
+
+  const unsigned char *data = (const unsigned char *)dg.get_data();
+  size_t len = dg.get_length();
+  uint64_t h1 = 1469598103934665603ULL, h2 = 0x9e3779b97f4a7c15ULL;
+  for (size_t i = 0; i < len; ++i) {
+    h1 = (h1 ^ data[i]) * 1099511628211ULL;
+    h2 = (h2 ^ data[i]) * 0x100000001b3ULL + (h2 >> 29);
+  }
+  char buf[80];
+  snprintf(buf, sizeof(buf), "%016llx%016llx-%zu.sho", (unsigned long long)h1, (unsigned long long)h2, len);
+  return Filename(Filename(cache->get_root(), "generated-shaders"), buf);
+}
+
+/**
+ * Reads a shader that was previously stored in the model cache by
+ * write_generated_shader_cache(), or returns nullptr if it is not there.
+ */
+static PT(Shader)
+read_generated_shader_cache(const Filename &fn) {
+  if (fn.empty() || !fn.exists()) {
+    return nullptr;
+  }
+  DatagramInputFile din;
+  if (!din.open(fn)) {
+    return nullptr;
+  }
+  std::string head;
+  if (!din.read_header(head, _bam_header.size()) || head != _bam_header) {
+    return nullptr;
+  }
+  BamReader reader(&din);
+  if (!reader.init()) {
+    return nullptr;
+  }
+  TypedWritable *obj = reader.read_object();
+  if (obj == nullptr || !reader.resolve() || !obj->is_of_type(Shader::get_class_type())) {
+    return nullptr;
+  }
+  return DCAST(Shader, obj);
+}
+
+/**
+ * Stores the compiled shader in the model cache.  The file is written under a
+ * temporary name first, so that other processes never see a partial file.
+ */
+static void
+write_generated_shader_cache(const Filename &fn, Shader *shader) {
+  if (fn.empty()) {
+    return;
+  }
+  Filename(fn).make_dir();
+  Filename tmp = Filename::binary_filename(fn.get_fullpath() + ".tmp");
+  bool ok = false;
+  {
+    DatagramOutputFile dout;
+    if (!dout.open(tmp)) {
+      return;
+    }
+    if (dout.write_header(_bam_header)) {
+      BamWriter writer(&dout);
+      ok = writer.init() && writer.write_object(shader);
+      writer.flush();
+    }
+    dout.close();
+  }
+  if (!ok || !tmp.rename_to(fn)) {
+    tmp.unlink();
+  }
+}
+
+/**
  * Loads the shader, using the string as shader body.
  */
 PT(Shader) Shader::
@@ -1047,9 +1158,25 @@ make(string body, SourceLanguage lang, const CompilerOptions &options) {
     }
   }
 
-  PT(Shader) shader = new Shader(lang);
-  if (!shader->load(sbody, options)) {
-    return nullptr;
+  Filename cache_fn = get_generated_shader_cache_filename(lang, sbody, options);
+  PT(Shader) shader = read_generated_shader_cache(cache_fn);
+  if (shader != nullptr && !shader->_modules.empty()) {
+    if (shader_cat.is_debug()) {
+      shader_cat.debug()
+        << "Read generated shader from " << cache_fn << "\n";
+    }
+  } else {
+    double start = TrueClock::get_global_ptr()->get_short_time();
+    shader = new Shader(lang);
+    if (!shader->load(sbody, options)) {
+      return nullptr;
+    }
+    if (shader_cat.is_debug()) {
+      double elapsed = TrueClock::get_global_ptr()->get_short_time() - start;
+      shader_cat.debug()
+        << "Compiled generated shader in " << (elapsed * 1000.0) << " ms\n";
+    }
+    write_generated_shader_cache(cache_fn, shader);
   }
 
   /*if (cache_generated_shaders) {
@@ -1102,10 +1229,15 @@ make(SourceLanguage lang, string vertex, string fragment, string geometry,
     }
   }
 
-  PT(Shader) shader = new Shader(lang);
-  shader->_filename = ShaderFile("created-shader");
-  if (!shader->load(sbody, options)) {
-    return nullptr;
+  Filename cache_fn = get_generated_shader_cache_filename(lang, sbody, options);
+  PT(Shader) shader = read_generated_shader_cache(cache_fn);
+  if (shader == nullptr || shader->_modules.empty()) {
+    shader = new Shader(lang);
+    shader->_filename = ShaderFile("created-shader");
+    if (!shader->load(sbody, options)) {
+      return nullptr;
+    }
+    write_generated_shader_cache(cache_fn, shader);
   }
 
   /*if (cache_generated_shaders) {
