@@ -15,6 +15,7 @@
 #define VULKANSHADERCONTEXT_H
 
 #include "config_vulkandisplay.h"
+#include "pdeque.h"
 #include "shaderModuleSpirV.h"
 #include "spirVTransformPass.h"
 
@@ -204,6 +205,12 @@ private:
 
   pvector<Descriptor> _sattr_descriptors;
   size_t _num_sattr_descriptor_elements = 0;
+
+  // Storage for the pNext structures of acceleration structure descriptor
+  // writes, which must remain valid until vkUpdateDescriptorSets is called.
+  // A deque is used since it does not move its elements when it grows.
+  pdeque<VkWriteDescriptorSetAccelerationStructureKHR> _as_writes;
+  pdeque<pvector<VkAccelerationStructureKHR> > _as_handles;
 
   bool _uses_lattr_descriptors = false;
 

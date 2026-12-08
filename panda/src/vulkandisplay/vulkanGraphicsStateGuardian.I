@@ -113,3 +113,46 @@ INLINE void VulkanGraphicsStateGuardian::
 set_object_name(VkSampler object, const std::string &name) {
   set_object_name(VK_OBJECT_TYPE_SAMPLER, object, name.c_str());
 }
+
+/**
+ * Returns the Vulkan device handle, for application code that needs to access
+ * the Vulkan API directly.
+ */
+INLINE VkDevice VulkanGraphicsStateGuardian::
+get_vk_device() const {
+  return _device;
+}
+
+/**
+ * Returns the queue to which the rendering commands are submitted.
+ */
+INLINE VkQueue VulkanGraphicsStateGuardian::
+get_vk_queue() const {
+  return _queue;
+}
+
+/**
+ * Returns the index of the queue family of get_vk_queue().
+ */
+INLINE uint32_t VulkanGraphicsStateGuardian::
+get_vk_queue_family() const {
+  return _graphics_queue_family_index;
+}
+
+/**
+ * Returns the command buffer that rendering commands are currently being
+ * recorded into.  Only valid on the draw thread, while rendering a frame.
+ */
+INLINE VkCommandBuffer VulkanGraphicsStateGuardian::
+get_command_buffer() const {
+  return _render_cmd;
+}
+
+/**
+ * Returns true if hardware ray tracing with ray queries was enabled on this
+ * device.  See vulkan-ray-tracing.
+ */
+INLINE bool VulkanGraphicsStateGuardian::
+supports_ray_query() const {
+  return _supports_ray_query;
+}

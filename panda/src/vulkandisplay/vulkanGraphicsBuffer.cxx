@@ -74,12 +74,28 @@ begin_frame(FrameMode mode, Thread *current_thread) {
     return false;
   }
 
-  if (mode != FM_render) {
+  if (mode != FM_render && mode != FM_refresh) {
     return true;
   }
 
   VulkanGraphicsStateGuardian *vkgsg;
   DCAST_INTO_R(vkgsg, _gsg, false);
+
+  if (mode == FM_refresh) {
+    // This frame only reads back what was last rendered into this buffer,
+    // eg. for a screenshot.  The GSG needs a command buffer to record the
+    // copy into, and the readback must use this buffer's images, but we must
+    // not begin a rendering pass, which would clear them.
+    if (!vkgsg->is_valid() || !_is_valid || vkgsg->needs_reset()) {
+      return false;
+    }
+    vkgsg->set_current_properties(&get_fb_properties());
+    if (!vkgsg->begin_frame(current_thread)) {
+      return false;
+    }
+    _framebuffer.bind_for_readback(vkgsg);
+    return true;
+  }
 
   if (vkgsg->needs_reset()) {
     vkQueueWaitIdle(vkgsg->_queue);
@@ -153,6 +169,9 @@ end_frame(FrameMode mode, Thread *current_thread) {
 
     trigger_flip();
     clear_cube_map_selection();
+  } else if (mode == FM_refresh) {
+    // Submit the readback commands recorded since begin_frame().
+    _gsg->end_frame(current_thread);
   }
 }
 
@@ -331,6 +350,16 @@ create_attachment(RenderTexturePlane plane, VkFormat format, Texture *texture) {
     texture->set_format(tex_format);
     texture->set_component_type(tex_component_type);
     texture->set_render_to_texture(true);
+
+    // Make sure the texture has the size of the buffer, so that it gets
+    // recreated below after the buffer was resized.  There is no need to pad
+    // it to a power of two, since Vulkan has no such restriction.
+    if (texture->get_x_size() != _size[0] || texture->get_y_size() != _size[1] ||
+        texture->get_pad_x_size() != 0 || texture->get_pad_y_size() != 0) {
+      texture->set_x_size(_size[0]);
+      texture->set_y_size(_size[1]);
+      texture->set_pad_size(0, 0, 0);
+    }
 
     DCAST_INTO_R(tc, texture->prepare_now(vkgsg->get_prepared_objects(), vkgsg), false);
 

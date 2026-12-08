@@ -12,6 +12,8 @@
  */
 
 #include "config_vulkandisplay.h"
+#include "vulkanAccelerationStructure.h"
+#include "vulkanDlssUpscaler.h"
 #include "vulkanGeomMunger.h"
 #include "vulkanGraphicsBuffer.h"
 #include "vulkanGraphicsPipe.h"
@@ -25,6 +27,8 @@
 #include "graphicsPipeSelection.h"
 #include "dconfig.h"
 #include "pandaSystem.h"
+#include "config_display.h"
+#include "string_utils.h"
 
 Configure(config_vulkandisplay);
 NotifyCategoryDef(vulkandisplay, "display");
@@ -62,6 +66,110 @@ ConfigVariableInt64 vulkan_staging_buffer_size
           "buffer instead.  Set this to 0 to create separate staging buffers "
           "for all uploads."));
 
+ConfigVariableFilename vulkan_pipeline_cache_file
+("vulkan-pipeline-cache-file", "",
+ PRC_DESC("If set, the Vulkan pipeline cache is loaded from this file when the "
+          "graphics device is created and written back when it is closed, so "
+          "that pipelines do not need to be recompiled on the next run.  If "
+          "this is left empty, a file named vulkan-pipeline-cache.bin inside "
+          "model-cache-dir is used (when the model cache is active).  Set "
+          "vulkan-persist-pipeline-cache to false to disable this."));
+
+ConfigVariableBool vulkan_persist_pipeline_cache
+("vulkan-persist-pipeline-cache", true,
+ PRC_DESC("Set this false to disable saving the Vulkan pipeline cache to disk."));
+
+ConfigVariableBool vulkan_validation
+("vulkan-validation", false,
+ PRC_DESC("Set this true to enable the Khronos validation layer, if it is "
+          "installed.  This has a significant performance cost, so it "
+          "should only be enabled for debugging."));
+
+ConfigVariableString vulkan_present_mode
+("vulkan-present-mode", "auto",
+ PRC_DESC("The present mode of the swapchain: auto, fifo, fifo-relaxed, "
+          "mailbox or immediate.  The default, auto, uses fifo if sync-video "
+          "is enabled, and otherwise mailbox or immediate if available.  If "
+          "the requested mode is not supported, fifo is used."));
+
+ConfigVariableInt vulkan_swapchain_images
+("vulkan-swapchain-images", 0,
+ PRC_DESC("The number of swapchain images to request.  The default of 0 "
+          "requests one more than the number of back buffers, or at least 4 "
+          "when using the mailbox or immediate present mode, since with "
+          "fewer images, acquiring an image periodically blocks on the "
+          "presentation engine."));
+
+ConfigVariableInt vulkan_frame_stats
+("vulkan-frame-stats", 0,
+ PRC_DESC("If this is nonzero, statistics such as the number of buffer "
+          "uploads and allocations and the time spent waiting for fences "
+          "and for the presentation engine are reported every this many "
+          "frames."));
+
+VulkanFrameStats vulkan_stats;
+
+ConfigVariableBool vulkan_keep_last_frame
+("vulkan-keep-last-frame", false,
+ PRC_DESC("Set this true to keep a copy of the last frame rendered to each "
+          "window, so that its contents can be read back after the frame "
+          "has been presented.  This is done automatically if auto-flip is "
+          "enabled, or after the first time the contents were requested too "
+          "late."));
+
+ConfigVariableString vulkan_instance_extensions
+("vulkan-instance-extensions", "",
+ PRC_DESC("A space-separated list of additional Vulkan instance extensions to "
+          "enable, for application code that accesses the Vulkan instance "
+          "directly.  Extensions that are not supported are skipped with a "
+          "warning."));
+
+ConfigVariableString vulkan_device_extensions
+("vulkan-device-extensions", "",
+ PRC_DESC("A space-separated list of additional Vulkan device extensions to "
+          "enable, for application code that records its own commands.  "
+          "Extensions that are not supported are skipped with a warning."));
+
+ConfigVariableString vulkan_ray_tracing
+("vulkan-ray-tracing", "false",
+ PRC_DESC("Set this true to enable hardware ray tracing, which enables the "
+          "acceleration structure and ray query extensions that are needed to "
+          "use a RayTracingScene.  A warning is printed if the device does not "
+          "support them.  Set this to \"auto\" to enable it only if the device "
+          "supports it, without a warning otherwise.  Use "
+          "GraphicsStateGuardian::get_supports_ray_tracing() to find out "
+          "whether it was enabled."));
+
+ConfigVariableBool vulkan_dlss
+("vulkan-dlss", false,
+ PRC_DESC("Set this true to enable the Vulkan extensions required by NVIDIA "
+          "DLSS when the instance and device are created, which is required "
+          "for using Upscaler::make(\"dlss\").  This is implied when the "
+          "upscaler variable is set to \"dlss\" or \"auto\".  Has no effect if "
+          "Panda was built without the DLSS SDK, or on other GPUs."));
+
+ConfigVariableString dlss_runtime_dir
+("dlss-runtime-dir", "",
+ PRC_DESC("An additional directory to search for the DLSS runtime library "
+          "(libnvidia-ngx-dlss.so), besides the driver's directory and the "
+          "application's directory."));
+
+ConfigVariableString dlss_data_dir
+("dlss-data-dir", "$HOME/.cache/panda3d-dlss",
+ PRC_DESC("A writable directory in which DLSS stores its logs and "
+          "per-application data."));
+
+ConfigVariableString dlss_project_id
+("dlss-project-id", "5d1c3a8e-7b2f-4e61-9a0c-2f6b8d4e1a73",
+ PRC_DESC("The project identifier (a GUID) with which DLSS is initialized.  "
+          "Applications should set this to their own identifier."));
+
+ConfigVariableBool vulkan_recycle_semaphores
+("vulkan-recycle-semaphores", true,
+ PRC_DESC("Set this true to reuse the semaphores used for acquiring swapchain "
+          "images once the frame that waited on them has finished, rather "
+          "than creating a new semaphore for every frame."));
+
 ConfigVariableBool vulkan_support_custom_border_color
 ("vulkan-support-custom-border-color", true,
  PRC_DESC("If this is set to true, and this is supported by the video card, "
@@ -71,6 +179,42 @@ ConfigVariableBool vulkan_support_custom_border_color
           "is strongly recommended to set this to false."));
 
 #define VK_ERROR_INVALID_SHADER_NV -1000012000
+
+/**
+ * Returns whether hardware ray tracing was requested with vulkan-ray-tracing:
+ * VFM_on if it was requested, VFM_auto if it should be enabled only if it is
+ * supported, or VFM_off.
+ */
+VulkanFeatureMode
+get_ray_tracing_mode() {
+  std::string value = downcase(vulkan_ray_tracing.get_value());
+  if (value == "auto") {
+    return VFM_auto;
+  }
+  if (value == "1" || value == "#t" || value == "t" || value == "true") {
+    return VFM_on;
+  }
+  if (!value.empty() && value != "0" && value != "#f" && value != "f" && value != "false") {
+    vulkandisplay_cat.error()
+      << "Invalid value for vulkan-ray-tracing: " << vulkan_ray_tracing.get_value() << "\n";
+  }
+  return VFM_off;
+}
+
+/**
+ * Returns true if the Vulkan extensions required by DLSS should be enabled,
+ * either because vulkan-dlss is set, or because the upscaler variable asks for
+ * DLSS or for automatic selection.
+ */
+bool
+want_dlss_extensions() {
+#ifdef HAVE_DLSS
+  std::string name = default_upscaler.get_value();
+  return vulkan_dlss || name == "dlss" || name == "auto";
+#else
+  return false;
+#endif
+}
 
 /**
  * Initializes the library.  This must be called at least once before any of
@@ -86,6 +230,7 @@ init_libvulkandisplay() {
   }
   initialized = true;
 
+  VulkanAccelerationStructure::init_type();
   VulkanGeomMunger::init_type();
   VulkanGraphicsBuffer::init_type();
   VulkanGraphicsPipe::init_type();
@@ -96,6 +241,12 @@ init_libvulkandisplay() {
   VulkanShaderContext::init_type();
   VulkanTextureContext::init_type();
   VulkanVertexBufferContext::init_type();
+
+#ifdef HAVE_DLSS
+  VulkanDlssUpscaler::init_type();
+  Upscaler::register_factory("dlss", &VulkanDlssUpscaler::make_dlss, 100,
+                             &VulkanDlssUpscaler::is_supported);
+#endif
 
   GraphicsPipeSelection *selection = GraphicsPipeSelection::get_global_ptr();
   selection->add_pipe_type(VulkanGraphicsPipe::get_class_type(),

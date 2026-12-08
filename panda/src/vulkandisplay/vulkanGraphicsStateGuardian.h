@@ -22,6 +22,11 @@
 #include "vulkanShaderContext.h"
 #include "circularAllocator.h"
 #include "completionToken.h"
+#include "pset.h"
+
+#include <functional>
+
+class Upscaler;
 
 class VulkanBufferContext;
 class VulkanGraphicsPipe;
@@ -30,12 +35,14 @@ class VulkanSamplerContext;
 class VulkanShaderContext;
 class VulkanTextureContext;
 class VulkanVertexBufferContext;
+class VulkanRayTracingSceneData;
+class RayTracingScene;
 
 /**
  * Manages a Vulkan device, and manages sending render commands to this
  * device.
  */
-class VulkanGraphicsStateGuardian final : public GraphicsStateGuardian {
+class EXPCL_VULKANDISPLAY VulkanGraphicsStateGuardian final : public GraphicsStateGuardian {
 private:
   typedef VulkanFrameData FrameData;
 
@@ -62,6 +69,23 @@ public:
                                     VkPipelineStageFlags2 stage_mask,
                                     VkAccessFlags2 access_mask,
                                     bool discard=false);
+
+  typedef std::function<void(VulkanGraphicsStateGuardian *gsg, GraphicsOutput *output)> PreRenderPass;
+  void set_pre_render_pass(GraphicsOutput *output, PreRenderPass pass);
+  void clear_pre_render_pass(GraphicsOutput *output);
+  void run_pre_render_pass(GraphicsOutput *output);
+
+  VkInstance get_vk_instance() const;
+  VkPhysicalDevice get_vk_physical_device() const;
+  INLINE VkDevice get_vk_device() const;
+  INLINE VkQueue get_vk_queue() const;
+  INLINE uint32_t get_vk_queue_family() const;
+  INLINE VkCommandBuffer get_command_buffer() const;
+  void flush_barriers();
+  INLINE bool supports_ray_query() const;
+
+  VkAccelerationStructureKHR update_ray_tracing_scene(RayTracingScene *scene);
+  void release_ray_tracing_scenes();
   virtual TextureContext *prepare_texture(Texture *tex);
   bool create_texture(VulkanTextureContext *vtc);
   bool upload_texture(VulkanTextureContext *vtc,
@@ -177,7 +201,7 @@ public:
 
 private:
   bool do_extract_image(VulkanTextureContext *tc, Texture *tex, int view, int z=-1,
-                        ScreenshotRequest *request = nullptr);
+                        ScreenshotRequest *request = nullptr, bool flip_rows = true);
   bool do_extract_buffer(VulkanBufferContext *tc, vector_uchar &data,
                          size_t start, size_t size);
 
@@ -189,6 +213,8 @@ private:
   void do_issue_depth_range(const DepthOffsetAttrib *target_depth_offset);
 
 public:
+  bool regrow_buffer(VkDeviceSize size, VkBuffer &buffer, VulkanMemoryBlock &block,
+                     VkBufferUsageFlags usage, VulkanMemoryPolicy policy);
   bool create_buffer(VkDeviceSize size, VkBuffer &buffer, VulkanMemoryBlock &block,
                      int usage_flags, VulkanMemoryPolicy policy);
   bool create_image(VulkanTextureContext *tc, VkImageType type, VkFormat format,
@@ -273,11 +299,38 @@ public:
   PT(Texture) _white_texture;
 
 private:
+  bool _supports_ray_query = false;
+
+  // Whether DLSS is supported (-1 if not yet known), and the number of DLSS
+  // upscalers that have initialized NGX on this device.
+  int _dlss_supported = -1;
+  int _num_dlss_active = 0;
+  // The upscalers whose back-end was initialized on this device, which must
+  // be released before the device is destroyed.
+  pset<Upscaler *> _upscaler_backends;
+
+  // The rendering pass that is currently open, if any.
+  VulkanFramebuffer *_rendering_fb = nullptr;
+  DrawableRegion *_rendering_region = nullptr;
+
+  // The acceleration structures of each RayTracingScene that was bound.
+  typedef pmap<const RayTracingScene *, VulkanRayTracingSceneData *> RayTracingScenes;
+  RayTracingScenes _rt_scenes;
+
+  typedef pmap<GraphicsOutput *, PreRenderPass> PreRenderPasses;
+  PreRenderPasses _pre_render_passes;
+
+private:
   VkQueue _queue = VK_NULL_HANDLE;
   VkQueue _dma_queue = VK_NULL_HANDLE;
   VkCommandPool _cmd_pool = VK_NULL_HANDLE;
   pvector<VkRect2D> _viewports;
   VkPipelineCache _pipeline_cache = VK_NULL_HANDLE;
+  Filename _pipeline_cache_filename;
+  size_t _pipeline_cache_loaded_size = 0;
+  size_t _num_pipelines_created = 0;
+  double _pipeline_create_time = 0.0;
+  void save_pipeline_cache();
   VkDescriptorPool _descriptor_pool = VK_NULL_HANDLE;
   VulkanShaderContext *_default_sc = nullptr;
   Shader *_current_shader = nullptr;
@@ -369,6 +422,8 @@ private:
   uint64_t _next_begin_command_buffer_seq = 1;
   uint64_t _next_end_command_buffer_seq = 1;
   pvector<VkCommandBuffer> _free_command_buffers; // new and unused
+  pvector<VkSemaphore> _free_semaphores; // recycled binary semaphores
+  uint32_t _num_command_buffers = 0;
   pvector<VkCommandBuffer> _pending_command_buffers; // ready to submit
   pvector<VkBufferMemoryBarrier2> _pending_buffer_barriers;
   pvector<VkImageMemoryBarrier2> _pending_image_barriers;
@@ -442,6 +497,8 @@ private:
   friend class VulkanGraphicsBuffer;
   friend class VulkanGraphicsWindow;
   friend class VulkanShaderContext;
+  friend class VulkanRayTracingSceneData;
+  friend class VulkanDlssUpscaler;
 
 public:
   static TypeHandle get_class_type() {

@@ -14,6 +14,9 @@
 #include "vulkanFrameData.h"
 #include "vulkanTextureContext.h"
 
+// Defined in vulkanGraphicsStateGuardian.cxx.
+void vulkan_swap_rb_in_place(VkFormat format, uint8_t *data, size_t size);
+
 /**
  *
  */
@@ -25,18 +28,24 @@ finish_downloads(VkDevice device) {
 
     if (auto data = down._block.map()) {
       down._block.invalidate();
-      // The texture is upside down, so invert it.
-      size_t row_size = down._texture->get_x_size()
-                      * down._texture->get_num_components()
-                      * down._texture->get_component_width();
-      unsigned char *dst = target.p() + view_size * (down._view + 1) - row_size;
       unsigned char *src = (unsigned char *)data;
-      unsigned char *src_end = src + view_size;
-      while (src < src_end) {
-        memcpy(dst, src, row_size);
-        src += row_size;
-        dst -= row_size;
+      if (!down._flip_rows) {
+        memcpy(target.p() + view_size * down._view, src, view_size);
+      } else {
+        // The texture is upside down, so invert it.
+        size_t row_size = down._texture->get_x_size()
+                        * down._texture->get_num_components()
+                        * down._texture->get_component_width();
+        unsigned char *dst = target.p() + view_size * (down._view + 1) - row_size;
+        unsigned char *src_end = src + view_size;
+        while (src < src_end) {
+          memcpy(dst, src, row_size);
+          src += row_size;
+          dst -= row_size;
+        }
       }
+      // Panda expects BGR(A) order for formats with wider components.
+      vulkan_swap_rb_in_place(down._format, target.p() + view_size * down._view, view_size);
     } else {
       vulkandisplay_cat.error()
         << "Failed to map memory for RAM transfer.\n";

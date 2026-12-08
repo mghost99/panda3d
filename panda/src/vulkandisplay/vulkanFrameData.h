@@ -88,6 +88,11 @@ public:
     PT(Texture) _texture;
     int _view;
     PT(ScreenshotRequest) _request;
+    // Used to determine whether red and blue need to be swapped.
+    VkFormat _format = VK_FORMAT_UNDEFINED;
+    // Whether the rows need to be reversed, since Panda expects the bottom
+    // row first.  This is false for inverted outputs.
+    bool _flip_rows = true;
   };
   typedef pvector<QueuedDownload> DownloadQueue;
   DownloadQueue _download_queue;

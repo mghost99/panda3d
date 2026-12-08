@@ -55,6 +55,11 @@ public:
   bool _generate_mipmaps = false;
   bool _pack_bgr8 = false;
   bool _swap_bgra8 = false;
+  // Vulkan has no BGR variants of formats with 16- or 32-bit components, so
+  // the red and blue channels of these are swapped when uploading and
+  // reading back.  This contains the component size in bytes, or 0.
+  uint8_t _swap_rb_size = 0;
+  uint8_t _swap_rb_channels = 0;
   bool _supports_render_to_texture = false;
 
   // Just for debugging.  It's -1 if it's not a swapchain image.

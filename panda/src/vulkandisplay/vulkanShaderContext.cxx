@@ -14,6 +14,8 @@
 #include "vulkanShaderContext.h"
 #include "vulkanBufferContext.h"
 #include "vulkanTextureContext.h"
+#include "vulkanAccelerationStructure.h"
+#include "rayTracingScene.h"
 #include "spirVTransformer.h"
 #include "spirVConvertBoolToIntPass.h"
 #include "spirVHoistStructResourcesPass.h"
@@ -702,6 +704,10 @@ r_extract_resources(const Shader::Parameter &param, const AccessChain &chain,
       desc._type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       desc._access = buffer->get_access();
     }
+    else if (type->as_acceleration_structure() != nullptr) {
+      desc._type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+      desc._access = ShaderType::Access::READ_ONLY;
+    }
   }
 
   return nullptr;
@@ -968,6 +974,40 @@ fetch_descriptor(VulkanGraphicsStateGuardian *gsg, const Descriptor &desc,
     }
     break;
 
+  case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
+    {
+      // The handles are passed in a structure chained to the write.
+      _as_handles.emplace_back();
+      pvector<VkAccelerationStructureKHR> &handles = _as_handles.back();
+      handles.reserve(desc._resource_ids.size());
+      for (ResourceId id : desc._resource_ids) {
+        PT(TypedReferenceCount) obj = desc._binding->fetch_acceleration_structure(state, id);
+        VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+        if (obj != nullptr && obj->is_of_type(RayTracingScene::get_class_type())) {
+          // This builds the structures the first time it is bound in a frame.
+          handle = gsg->update_ray_tracing_scene((RayTracingScene *)obj.p());
+        }
+        else if (obj != nullptr && obj->is_of_type(VulkanAccelerationStructure::get_class_type())) {
+          handle = ((VulkanAccelerationStructure *)obj.p())->get_handle();
+        }
+        if (handle == VK_NULL_HANDLE) {
+          vulkandisplay_cat.error()
+            << "Shader input for accelerationStructureEXT parameter must be a "
+               "RayTracingScene or VulkanAccelerationStructure.\n";
+          return false;
+        }
+        handles.push_back(handle);
+      }
+      VkWriteDescriptorSetAccelerationStructureKHR as_write;
+      as_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+      as_write.pNext = nullptr;
+      as_write.accelerationStructureCount = (uint32_t)desc._resource_ids.size();
+      as_write.pAccelerationStructures = handles.data();
+      _as_writes.push_back(as_write);
+      write.pNext = &_as_writes.back();
+    }
+    break;
+
   default:
     nassertr(false, false);
     return false;
@@ -982,6 +1022,8 @@ fetch_descriptor(VulkanGraphicsStateGuardian *gsg, const Descriptor &desc,
 bool VulkanShaderContext::
 update_tattr_descriptor_set(VulkanGraphicsStateGuardian *gsg, VkDescriptorSet ds) {
   PStatTimer timer(_update_tattr_descriptor_set_pcollector);
+  _as_writes.clear();
+  _as_handles.clear();
 
   VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *)alloca(_tattr_descriptors.size() * sizeof(VkWriteDescriptorSet));
   VkDescriptorImageInfo *image_infos = (VkDescriptorImageInfo *)alloca(_num_tattr_descriptor_elements * sizeof(VkDescriptorImageInfo));
@@ -1008,6 +1050,8 @@ update_tattr_descriptor_set(VulkanGraphicsStateGuardian *gsg, VkDescriptorSet ds
 bool VulkanShaderContext::
 update_sattr_descriptor_set(VulkanGraphicsStateGuardian *gsg, VkDescriptorSet ds) {
   PStatTimer timer(_update_sattr_descriptor_set_pcollector);
+  _as_writes.clear();
+  _as_handles.clear();
 
   // Allocate enough memory.
   size_t max_num_descriptors = 1 + _sattr_descriptors.size();

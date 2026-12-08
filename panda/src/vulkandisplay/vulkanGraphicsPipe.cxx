@@ -17,6 +17,8 @@
 #include "pandaVersion.h"
 #include "displayInformation.h"
 #include "small_vector.h"
+#include "vulkanDlssUpscaler.h"
+#include <sstream>
 
 /**
  * Callback called by the VK_EXT_debug_utils extension whenever one of the
@@ -76,7 +78,8 @@ VulkanGraphicsPipe() : _max_allocation_size(0) {
 
     vkEnumerateInstanceLayerProperties(&num_inst_layers, inst_layers);
     for (uint32_t i = 0; i < num_inst_layers; ++i) {
-      if (strcmp(inst_layers[i].layerName, "VK_LAYER_KHRONOS_validation") == 0) {
+      if (vulkan_validation &&
+          strcmp(inst_layers[i].layerName, "VK_LAYER_KHRONOS_validation") == 0) {
         layers.push_back("VK_LAYER_KHRONOS_validation");
       }
     }
@@ -136,6 +139,40 @@ VulkanGraphicsPipe() : _max_allocation_size(0) {
   if (has_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
     extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     has_portability_enum_ext = true;
+  }
+
+  // Enable any additional instance extensions requested by the application,
+  // and those required by DLSS.  The names must remain valid until the
+  // instance is created.
+  static pvector<std::string> extra_instance_exts;
+  {
+    extra_instance_exts.clear();
+    std::istringstream words(vulkan_instance_extensions.get_value());
+    std::string name;
+    while (words >> name) {
+      extra_instance_exts.push_back(name);
+    }
+#ifdef HAVE_DLSS
+    if (want_dlss_extensions()) {
+      pvector<std::string> device_exts;
+      VulkanDlssUpscaler::get_extensions(extra_instance_exts, device_exts);
+    }
+#endif
+  }
+  for (const std::string &name : extra_instance_exts) {
+    bool already = false;
+    for (const char *e : extensions) {
+      already = already || name == e;
+    }
+    if (already) {
+      continue;
+    }
+    if (has_instance_extension(name)) {
+      extensions.push_back(name.c_str());
+    } else {
+      vulkandisplay_cat.warning()
+        << "Requested instance extension " << name << " is not supported.\n";
+    }
   }
 
   VkApplicationInfo app_info;
@@ -271,6 +308,26 @@ VulkanGraphicsPipe() : _max_allocation_size(0) {
     if (gpu_props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
       // Great, we'll use this as fallback, but keep looking.
       _gpu = physical_devices[i];
+    }
+  }
+
+  {
+    // Report which device was selected, since an unexpected fallback to an
+    // integrated GPU or a software implementation is otherwise hard to spot.
+    static const char *const type_names[] = {
+      "other", "integrated GPU", "discrete GPU", "virtual GPU", "CPU (software)", "?"
+    };
+    VkPhysicalDeviceProperties picked;
+    vkGetPhysicalDeviceProperties(_gpu, &picked);
+    uint32_t t = std::min((uint32_t)picked.deviceType, (uint32_t)5);
+    vulkandisplay_cat.info()
+      << "Using GPU: " << picked.deviceName << " (" << type_names[t]
+      << ", vendor 0x" << std::hex << picked.vendorID << std::dec
+      << ") of " << gpu_count << " adapter" << (gpu_count != 1 ? "s" : "") << "\n";
+    if (picked.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+      vulkandisplay_cat.warning()
+        << "The selected device is a software implementation, which will "
+           "perform poorly.\n";
     }
   }
 
@@ -1164,6 +1221,14 @@ make_output(std::string_view name,
         (flags & BF_can_bind_layered) != 0) {
       return nullptr;
     }
+#if defined(HAVE_X11) && !defined(HAVE_COCOA) && !defined(_WIN32)
+    if (_display == nullptr) {
+      // The X display could not be opened.
+      vulkandisplay_cat.error()
+        << "Cannot open a window without a connection to the X server.\n";
+      return nullptr;
+    }
+#endif
     return new VulkanGraphicsWindow(engine, this, std::string(name), fb_prop, win_prop,
                                     flags, gsg, host);
   }

@@ -18,6 +18,11 @@
 #include "notifyCategoryProxy.h"
 #include "configVariableBool.h"
 #include "configVariableInt64.h"
+#include "configVariableFilename.h"
+#include "configVariableString.h"
+#include "configVariableInt.h"
+
+#include <algorithm>
 
 NotifyCategoryDecl(vulkandisplay, EXPCL_VULKANDISPLAY, EXPTP_VULKANDISPLAY);
 
@@ -25,6 +30,60 @@ extern ConfigVariableInt64 vulkan_memory_page_size;
 extern ConfigVariableInt64 vulkan_global_uniform_buffer_size;
 extern ConfigVariableInt64 vulkan_staging_buffer_size;
 extern ConfigVariableBool vulkan_support_custom_border_color;
+extern ConfigVariableFilename vulkan_pipeline_cache_file;
+extern ConfigVariableBool vulkan_persist_pipeline_cache;
+extern ConfigVariableBool vulkan_validation;
+extern ConfigVariableString vulkan_present_mode;
+extern ConfigVariableInt vulkan_swapchain_images;
+extern ConfigVariableInt vulkan_frame_stats;
+extern ConfigVariableBool vulkan_recycle_semaphores;
+extern ConfigVariableBool vulkan_keep_last_frame;
+extern ConfigVariableString vulkan_instance_extensions;
+extern ConfigVariableString vulkan_device_extensions;
+extern ConfigVariableString vulkan_ray_tracing;
+extern ConfigVariableBool vulkan_dlss;
+extern ConfigVariableString dlss_runtime_dir;
+extern ConfigVariableString dlss_data_dir;
+extern ConfigVariableString dlss_project_id;
+
+enum VulkanFeatureMode {
+  VFM_off,
+  VFM_on,
+  VFM_auto,
+};
+VulkanFeatureMode get_ray_tracing_mode();
+bool want_dlss_extensions();
+
+/**
+ * Counters that are reported every vulkan-frame-stats frames.
+ */
+struct VulkanFrameStats {
+  INLINE void add_acquire_time(double ms) {
+    acquire_ms += ms;
+    acquire_max = std::max(acquire_max, ms);
+    if (ms > 4.0) {
+      ++acquire_slow;
+    }
+  }
+  INLINE void add_present_time(double ms) {
+    present_ms += ms;
+    present_max = std::max(present_max, ms);
+    if (ms > 4.0) {
+      ++present_slow;
+    }
+  }
+
+  uint64_t vb_prepare = 0, vb_update = 0, vb_inuse = 0, vb_bytes = 0;
+  uint64_t ib_prepare = 0, ib_update = 0;
+  uint64_t alloc_mem = 0, new_page = 0, create_buffer = 0, dset_alloc = 0;
+  double wait_ms = 0, wait_max = 0;
+  double acquire_ms = 0, acquire_max = 0;
+  double present_ms = 0, present_max = 0;
+  uint64_t acquire_slow = 0, present_slow = 0;
+  uint64_t sem_create = 0; double sem_ms = 0, sem_max = 0;
+  uint64_t frames = 0;
+};
+extern VulkanFrameStats vulkan_stats;
 
 extern EXPCL_VULKANDISPLAY void init_libvulkandisplay();
 extern "C" EXPCL_VULKANDISPLAY int get_pipe_type_p3vulkandisplay();

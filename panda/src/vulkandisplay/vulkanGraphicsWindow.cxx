@@ -11,8 +11,10 @@
  * @date 2016-02-16
  */
 
+#include <chrono>
 #include "vulkanGraphicsWindow.h"
 #include "vulkanGraphicsStateGuardian.h"
+#include "graphicsEngine.h"
 
 #ifdef HAVE_COCOA
 #include "config_cocoadisplay.h"
@@ -72,19 +74,23 @@ begin_frame(FrameMode mode, Thread *current_thread) {
     return false;
   }
 
-  if (!get_unexposed_draw() && !_got_expose_event) {
-    if (vulkandisplay_cat.is_spam()) {
-      vulkandisplay_cat.spam()
-        << "Not drawing " << this << ": unexposed.\n";
+  // A refresh frame only reads back an image that was already rendered, so it
+  // need not wait for the window to be exposed or configured.
+  if (mode != FM_refresh) {
+    if (!get_unexposed_draw() && !_got_expose_event) {
+      if (vulkandisplay_cat.is_spam()) {
+        vulkandisplay_cat.spam()
+          << "Not drawing " << this << ": unexposed.\n";
+      }
+      return false;
     }
-    return false;
-  }
 
 #ifdef HAVE_X11
-  if (_awaiting_configure_since != -1) {
-    return false;
-  }
+    if (_awaiting_configure_since != -1) {
+      return false;
+    }
 #endif
+  }
 
   if (vulkandisplay_cat.is_spam()) {
     vulkandisplay_cat.spam()
@@ -112,8 +118,9 @@ begin_frame(FrameMode mode, Thread *current_thread) {
     return false;
   }
 
-  if (_swapchain_size != _size) {
-    // Uh-oh, the window must have resized.  Recreate the swapchain.
+  if ((_swapchain_size[0] < 0 || _swapchain_req_size != _size) && mode != FM_refresh) {
+    // Uh-oh, the window must have resized.  Recreate the swapchain, unless
+    // this is a refresh frame, which needs to read back the existing image.
     // Before destroying the old, make sure the queue is no longer rendering
     // anything to it.
     vkQueueWaitIdle(vkgsg->_queue);
@@ -136,6 +143,29 @@ begin_frame(FrameMode mode, Thread *current_thread) {
   copy_async_screenshot();
 
   if (mode == FM_refresh) {
+    // This is used to read back the window contents, eg. for a screenshot.
+    // Make the GSG read back the image containing the last rendered frame.
+    // A swapchain image may not be accessed after it has been presented, so
+    // we can only use it if it has not been presented yet, which is usually
+    // the case since the flip happens at the start of the next frame.
+    // Otherwise, we use the copy of the last frame, if we kept one.
+    vkgsg->_fb_color_tc = nullptr;
+    vkgsg->_fb_depth_tc = _depth_stencil_tc;
+    if (_flip_ready && _last_rendered_index == (int)_image_index &&
+        (size_t)_image_index < _swap_buffers.size()) {
+      vkgsg->_fb_color_tc = _swap_buffers[_image_index]._tc;
+    } else if (_last_frame_tc != nullptr && _last_frame_valid) {
+      vkgsg->_fb_color_tc = _last_frame_tc;
+    }
+    if (vkgsg->_fb_color_tc == nullptr && _last_rendered_index >= 0 &&
+        !_keep_last_frame) {
+      // It is too late for this frame, but keep a copy of every frame from
+      // now on, so that the next readback succeeds.
+      vulkandisplay_cat.info()
+        << "Window contents requested after the frame was presented; keeping "
+           "a copy of each frame from now on.\n";
+      _keep_last_frame = true;
+    }
     return true;
   }
 
@@ -201,6 +231,36 @@ end_frame(FrameMode mode, Thread *current_thread) {
     copy_to_textures();
 
     signal_done = buffer._render_complete;
+    _last_rendered_index = (int)_image_index;
+
+    if (needs_last_frame_copy()) {
+      if (_last_frame_tc == nullptr) {
+        VkExtent3D extent = {(uint32_t)_swapchain_size[0], (uint32_t)_swapchain_size[1], 1};
+        _last_frame_tc = vkgsg->create_attachment(
+          _surface_format.format, extent, VK_IMAGE_ASPECT_COLOR_BIT,
+          VK_SAMPLE_COUNT_1_BIT,
+          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+          get_name() + ":last-frame");
+      }
+      if (_last_frame_tc != nullptr) {
+        VulkanCommandBuffer &cmd = vkgsg->_render_cmd;
+        cmd.add_barrier(buffer._tc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        cmd.add_barrier(_last_frame_tc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        cmd.flush_barriers();
+        VkImageCopy region = {};
+        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.srcSubresource.layerCount = 1;
+        region.dstSubresource = region.srcSubresource;
+        region.extent = _last_frame_tc->_extent;
+        vkCmdCopyImage(cmd, buffer._tc->_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       _last_frame_tc->_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &region);
+        _last_frame_valid = true;
+      }
+    }
 
     // If we copied the textures, transition it back to the present state.
     //if (buffer._tc->_layout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
@@ -253,7 +313,10 @@ begin_flip() {
   present.pImageIndices = &_image_index;
   present.pResults = results;
 
+  auto start = std::chrono::steady_clock::now();
   err = vkQueuePresentKHR(queue, &present);
+  vulkan_stats.add_present_time(std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - start).count());
   if (err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_SUBOPTIMAL_KHR) {
     // It's out of date.  We need to recreate the swap chain.
     if (vulkandisplay_cat.is_debug()) {
@@ -314,9 +377,12 @@ end_flip() {
 
   // Get a new image for rendering into.  This may wait until a new image is
   // available.
+  auto start = std::chrono::steady_clock::now();
   VkResult
   err = vkAcquireNextImageKHR(vkgsg->_device, _swapchain, UINT64_MAX,
                               _image_available, VK_NULL_HANDLE, &_image_index);
+  vulkan_stats.add_acquire_time(std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - start).count());
   if (err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_SUBOPTIMAL_KHR) {
     // It's out of date.  We need to recreate the swap chain.
     if (vulkandisplay_cat.is_debug()) {
@@ -370,6 +436,13 @@ close_window() {
     // chain, then destroy it.
     vkQueueWaitIdle(vkgsg->_queue);
     destroy_swapchain();
+
+    // The semaphore for the next image is owned by the window until it is
+    // passed to the GSG in begin_frame().
+    if (_image_available != VK_NULL_HANDLE) {
+      vkDestroySemaphore(vkgsg->_device, _image_available, nullptr);
+      _image_available = VK_NULL_HANDLE;
+    }
 
     _gsg.clear();
   }
@@ -560,6 +633,21 @@ destroy_swapchain() {
   DCAST_INTO_V(vkgsg, _gsg);
   VkDevice device = vkgsg->_device;
 
+  _last_rendered_index = -1;
+  _last_frame_valid = false;
+  if (_last_frame_tc != nullptr) {
+    _last_frame_tc->destroy_now(device);
+    delete _last_frame_tc;
+    _last_frame_tc = nullptr;
+  }
+
+  // Destroy the semaphore left over if acquiring the next image failed, since
+  // create_swapchain() creates a new one.  The queue is idle at this point.
+  if (_image_available != VK_NULL_HANDLE) {
+    vkDestroySemaphore(device, _image_available, nullptr);
+    _image_available = VK_NULL_HANDLE;
+  }
+
   // Make sure that the GSG's command buffer releases its resources.
   //if (vkgsg->_cmd != VK_NULL_HANDLE) {
   //  vkResetCommandBuffer(vkgsg->_cmd, 0);
@@ -625,13 +713,21 @@ create_swapchain() {
   }
 
   uint32_t num_images = (uint32_t)(1 + _fb_properties.get_back_buffers());
-  num_images = std::min(surf_caps.maxImageCount, num_images);
+  if (surf_caps.maxImageCount != 0) {
+    num_images = std::min(surf_caps.maxImageCount, num_images);
+  }
   num_images = std::max(surf_caps.minImageCount, num_images);
 
   _swapchain_size.set(
     std::clamp((uint32_t)_size[0], surf_caps.minImageExtent.width, surf_caps.maxImageExtent.width),
     std::clamp((uint32_t)_size[1], surf_caps.minImageExtent.height, surf_caps.maxImageExtent.height));
   _framebuffer._size = _swapchain_size;
+  _swapchain_req_size = _size;
+  if (_swapchain_size != _size && vulkandisplay_cat.is_debug()) {
+    vulkandisplay_cat.debug()
+      << "Window size " << _size << " was clamped to swapchain extent "
+      << _swapchain_size << "\n";
+  }
 
   // Get the supported presentation modes for this surface.
   uint32_t num_present_modes = 0;
@@ -664,20 +760,70 @@ create_swapchain() {
 
   // Choose a present mode.  Use FIFO mode as fallback, which is always
   // available.
+  auto has_mode = [&](VkPresentModeKHR mode) {
+    for (uint32_t i = 0; i < num_present_modes; ++i) {
+      if (present_modes[i] == mode) {
+        return true;
+      }
+    }
+    return false;
+  };
   swapchain_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-  if (!sync_video) {
-    for (size_t i = 0; i < num_present_modes; ++i) {
-      if (present_modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) {
+  std::string mode_str = vulkan_present_mode.get_value();
+  if (mode_str == "auto" || mode_str.empty()) {
+    if (!sync_video) {
+      if (has_mode(VK_PRESENT_MODE_MAILBOX_KHR)) {
         // This is the lowest-latency non-tearing mode, so we'll take this.
         swapchain_info.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
-        break;
-      }
-      if (present_modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
-        // This is the fastest present mode, though it tears, so we'll use this
-        // if mailbox mode isn't available.
+      } else if (has_mode(VK_PRESENT_MODE_IMMEDIATE_KHR)) {
         swapchain_info.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
       }
     }
+  } else {
+    VkPresentModeKHR want = VK_PRESENT_MODE_FIFO_KHR;
+    if (mode_str == "mailbox") {
+      want = VK_PRESENT_MODE_MAILBOX_KHR;
+    } else if (mode_str == "immediate") {
+      want = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    } else if (mode_str == "fifo-relaxed" || mode_str == "fifo_relaxed") {
+      want = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+    } else if (mode_str != "fifo") {
+      vulkandisplay_cat.warning()
+        << "Unknown vulkan-present-mode " << mode_str << ", using fifo\n";
+    }
+    if (has_mode(want)) {
+      swapchain_info.presentMode = want;
+    } else {
+      vulkandisplay_cat.warning()
+        << "vulkan-present-mode " << mode_str
+        << " not supported by surface, using fifo\n";
+    }
+  }
+
+  // Pick the image count now that we know the present mode.
+  uint32_t want_images = num_images;
+  if (vulkan_swapchain_images > 0) {
+    want_images = (uint32_t)vulkan_swapchain_images;
+  } else if (swapchain_info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR ||
+             swapchain_info.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+    // In the uncapped modes, acquiring the next image tends to block on the
+    // presentation engine if there are fewer than four images.
+    want_images = std::max(want_images, 4u);
+  }
+  if (surf_caps.maxImageCount != 0) {
+    want_images = std::min(surf_caps.maxImageCount, want_images);
+  }
+  want_images = std::max(surf_caps.minImageCount, want_images);
+  swapchain_info.minImageCount = want_images;
+
+  if (vulkandisplay_cat.is_debug()) {
+    static const char *const mode_names[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
+    vulkandisplay_cat.debug()
+      << "Swapchain " << _swapchain_size[0] << "x" << _swapchain_size[1]
+      << " present mode "
+      << ((uint32_t)swapchain_info.presentMode < 4 ? mode_names[swapchain_info.presentMode] : "other")
+      << ", " << want_images << " images requested (surface min "
+      << surf_caps.minImageCount << ", max " << surf_caps.maxImageCount << ")\n";
   }
 
   err = vkCreateSwapchainKHR(device, &swapchain_info, nullptr, &_swapchain);
@@ -794,4 +940,14 @@ create_swapchain() {
   }
 
   return true;
+}
+
+/**
+ * Returns true if every rendered frame should also be copied to
+ * _last_frame_tc, so that a screenshot can be taken after presenting.
+ */
+bool VulkanGraphicsWindow::
+needs_last_frame_copy() const {
+  return _keep_last_frame || vulkan_keep_last_frame ||
+         (_engine != nullptr && _engine->get_auto_flip());
 }

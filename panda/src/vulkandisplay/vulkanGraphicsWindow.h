@@ -72,6 +72,9 @@ private:
   VkSemaphore _image_available = VK_NULL_HANDLE;
 
   LVecBase2i _swapchain_size;
+  // The window size for which the swapchain was created, which may differ
+  // from _swapchain_size if the surface clamped the extent.
+  LVecBase2i _swapchain_req_size = LVecBase2i(-1, -1);
   VkSurfaceFormatKHR _surface_format;
   VulkanFramebuffer _framebuffer;
 
@@ -82,6 +85,14 @@ private:
   typedef pvector<SwapBuffer> SwapBuffers;
   SwapBuffers _swap_buffers;
   uint32_t _image_index = 0;
+  // Swapchain image that holds the most recently rendered frame (-1: none).
+  int _last_rendered_index = -1;
+  // Copy of the last rendered frame, kept when screenshots may be requested
+  // after the image was already presented (auto-flip, vulkan-keep-last-frame).
+  VulkanTextureContext *_last_frame_tc = nullptr;
+  bool _last_frame_valid = false;
+  bool _keep_last_frame = false;
+  bool needs_last_frame_copy() const;
 
   VulkanTextureContext *_ms_color_tc = nullptr;
   VulkanTextureContext *_depth_stencil_tc = nullptr;

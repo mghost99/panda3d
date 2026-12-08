@@ -21,6 +21,13 @@
 #include "pStatGPUTimer.h"
 #include "standardMunger.h"
 #include "shaderModuleSpirV.h"
+#include "bamCache.h"
+#include "trueClock.h"
+#include "upscaler.h"
+#include "virtualFileSystem.h"
+
+#include <fstream>
+#include <sstream>
 
 #include "colorAttrib.h"
 #include "colorBlendAttrib.h"
@@ -77,6 +84,8 @@ PStatCollector VulkanGraphicsStateGuardian::_pipeline_cache_main_hits_pcollector
 PStatCollector VulkanGraphicsStateGuardian::_pipeline_cache_misses_pcollector("Vulkan Pipeline Cache:Misses");
 
 TypeHandle VulkanGraphicsStateGuardian::_type_handle;
+
+static int rgb_swap_component_size(VkFormat format, int &channels);
 
 /**
  * Creates a Vulkan device and queue.
@@ -312,6 +321,106 @@ reset() {
     extensions.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
   }
 
+  // Find out whether hardware ray tracing with ray queries was requested and
+  // is supported.
+  const VulkanFeatureMode rt_mode = get_ray_tracing_mode();
+  VkPhysicalDeviceVulkan12Features have_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR have_as = {
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &have_12,
+  };
+  VkPhysicalDeviceRayQueryFeaturesKHR have_rq = {
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, &have_as,
+  };
+  bool use_ray_tracing = false;
+  bool have_rt_exts =
+    pipe->has_device_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+    pipe->has_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+    pipe->has_device_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+  {
+    VkPhysicalDeviceFeatures2 have = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                      have_rt_exts ? (void *)&have_rq : (void *)&have_12};
+    vkGetPhysicalDeviceFeatures2(pipe->_gpu, &have);
+  }
+  if (rt_mode != VFM_off && have_rt_exts) {
+    use_ray_tracing = have_as.accelerationStructure && have_rq.rayQuery && have_12.bufferDeviceAddress;
+  }
+
+  // Enable any additional device extensions requested by the application,
+  // and those required by DLSS.
+  pvector<std::string> extra_device_exts;
+  {
+    std::istringstream words(vulkan_device_extensions.get_value());
+    std::string name;
+    while (words >> name) {
+      extra_device_exts.push_back(name);
+    }
+#ifdef HAVE_DLSS
+    // DLSS is only available on NVIDIA GPUs.
+    if (want_dlss_extensions() && pipe->_gpu_properties.vendorID == 0x10de) {
+      pvector<std::string> instance_exts, dlss_exts;
+      VulkanDlssUpscaler::get_extensions(instance_exts, dlss_exts);
+      for (const std::string &ext : dlss_exts) {
+        // DLSS uses buffer device addresses.  We enable the core feature
+        // instead of the EXT variant, which may not be enabled along with it.
+        if (ext == "VK_EXT_buffer_device_address" && have_12.bufferDeviceAddress) {
+          v_1_2_features.bufferDeviceAddress = VK_TRUE;
+          continue;
+        }
+        extra_device_exts.push_back(ext);
+      }
+    }
+#endif
+  }
+
+  // Enable hardware ray tracing with ray queries, if requested.
+  VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features = {
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+  };
+  VkPhysicalDeviceRayQueryFeaturesKHR rq_features = {
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+  };
+  _supports_ray_query = false;
+  _supports_ray_tracing = false;
+  if (use_ray_tracing) {
+    extra_device_exts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    extra_device_exts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    extra_device_exts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    as_features.accelerationStructure = VK_TRUE;
+    as_features.pNext = enabled_features.pNext;
+    rq_features.rayQuery = VK_TRUE;
+    rq_features.pNext = &as_features;
+    enabled_features.pNext = &rq_features;
+    v_1_2_features.bufferDeviceAddress = VK_TRUE;
+    _supports_ray_query = true;
+    _supports_ray_tracing = true;
+    vulkandisplay_cat.info()
+      << "Enabled hardware ray tracing on " << pipe->_gpu_properties.deviceName << "\n";
+  }
+  if (rt_mode == VFM_on && !_supports_ray_query) {
+    vulkandisplay_cat.warning()
+      << "vulkan-ray-tracing is enabled, but the device does not support ray queries.\n";
+  }
+  else if (rt_mode == VFM_auto && !_supports_ray_query && vulkandisplay_cat.is_debug()) {
+    vulkandisplay_cat.debug()
+      << "Hardware ray tracing is not supported on " << pipe->_gpu_properties.deviceName << "\n";
+  }
+
+  for (const std::string &name : extra_device_exts) {
+    bool already = false;
+    for (const char *e : extensions) {
+      already = already || name == e;
+    }
+    if (already) {
+      continue;
+    }
+    if (pipe->has_device_extension(name)) {
+      extensions.push_back(name.c_str());
+    } else {
+      vulkandisplay_cat.warning()
+        << "Requested device extension " << name << " is not supported.\n";
+    }
+  }
+
   // Create a queue in the given queue family.  For now, we assume NVIDIA,
   // which has only one queue family, but we want to separate this out for
   // the sake of AMD cards.
@@ -416,6 +525,7 @@ reset() {
 
   err = vkAllocateCommandBuffers(_device, &alloc_info, &_free_command_buffers[0]);
   nassertv(!err);
+  _num_command_buffers = num_command_buffers;
 
   // Create a timeline semaphore so we can track when rendering is done.
   {
@@ -445,7 +555,55 @@ reset() {
   cache_info.initialDataSize = 0;
   cache_info.pInitialData = nullptr;
 
+  // Load a previously saved pipeline cache from disk, if any.  We check the
+  // header, and ignore the cache if it was created by another device or
+  // driver version.
+  std::string cache_blob;
+  if (vulkan_persist_pipeline_cache) {
+    _pipeline_cache_filename = vulkan_pipeline_cache_file.get_value();
+    if (_pipeline_cache_filename.empty()) {
+      BamCache *bam_cache = BamCache::get_global_ptr();
+      if (bam_cache->get_active() && !bam_cache->get_root().empty()) {
+        _pipeline_cache_filename = Filename(bam_cache->get_root(), "vulkan-pipeline-cache.bin");
+      }
+    }
+  }
+  if (!_pipeline_cache_filename.empty()) {
+    _pipeline_cache_filename.set_binary();
+    std::ifstream in;
+    if (_pipeline_cache_filename.open_read(in)) {
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      cache_blob = ss.str();
+      const VkPipelineCacheHeaderVersionOne *hdr = (const VkPipelineCacheHeaderVersionOne *)cache_blob.data();
+      if (cache_blob.size() < sizeof(VkPipelineCacheHeaderVersionOne) ||
+          hdr->headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+          hdr->vendorID != pipe->_gpu_properties.vendorID ||
+          hdr->deviceID != pipe->_gpu_properties.deviceID ||
+          memcmp(hdr->pipelineCacheUUID, pipe->_gpu_properties.pipelineCacheUUID, VK_UUID_SIZE) != 0) {
+        vulkandisplay_cat.debug()
+          << "Ignoring incompatible pipeline cache " << _pipeline_cache_filename << "\n";
+        cache_blob.clear();
+      } else {
+        cache_info.initialDataSize = cache_blob.size();
+        cache_info.pInitialData = cache_blob.data();
+        _pipeline_cache_loaded_size = cache_blob.size();
+        if (vulkandisplay_cat.is_debug()) {
+          vulkandisplay_cat.debug()
+            << "Loaded " << cache_blob.size() << " bytes of pipeline cache from "
+            << _pipeline_cache_filename << "\n";
+        }
+      }
+    }
+  }
+
   err = vkCreatePipelineCache(_device, &cache_info, nullptr, &_pipeline_cache);
+  if (err && cache_info.pInitialData != nullptr) {
+    cache_info.initialDataSize = 0;
+    cache_info.pInitialData = nullptr;
+    _pipeline_cache_loaded_size = 0;
+    err = vkCreatePipelineCache(_device, &cache_info, nullptr, &_pipeline_cache);
+  }
   if (err) {
     // This isn't a fatal error, since we don't strictly need the cache.
     vulkan_error(err, "Failed to create pipeline cache");
@@ -460,6 +618,7 @@ reset() {
     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256},
     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 256},
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128},
+    {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 64},
   };
 
   VkDescriptorPoolCreateInfo pool_info;
@@ -468,6 +627,11 @@ reset() {
   pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
   pool_info.maxSets = 1024;
   pool_info.poolSizeCount = sizeof(pool_sizes) / sizeof(VkDescriptorPoolSize);
+  if (!_supports_ray_query) {
+    // Acceleration structure descriptors require VK_KHR_acceleration_structure,
+    // and they are the last entry in the array.
+    pool_info.poolSizeCount -= 1;
+  }
   pool_info.pPoolSizes = pool_sizes;
 
   err = vkCreateDescriptorPool(_device, &pool_info, nullptr, &_descriptor_pool);
@@ -897,6 +1061,7 @@ destroy_device() {
   vkDestroyDescriptorSetLayout(_device, _lattr_descriptor_set_layout, nullptr);
   vkDestroyDescriptorPool(_device, _descriptor_pool, nullptr);
   vkDestroySampler(_device, _shadow_sampler, nullptr);
+  save_pipeline_cache();
   vkDestroyPipelineCache(_device, _pipeline_cache, nullptr);
   vkDestroyCommandPool(_device, _cmd_pool, nullptr);
 
@@ -918,6 +1083,10 @@ destroy_device() {
   vkDestroyPipelineLayout(_device, _initial_pipeline_layout, nullptr);
 
   vkDestroySemaphore(_device, _timeline_semaphore, nullptr);
+  for (VkSemaphore semaphore : _free_semaphores) {
+    vkDestroySemaphore(_device, semaphore, nullptr);
+  }
+  _free_semaphores.clear();
 
   // Also free all the memory pages before destroying the device.
   _memory_pages.clear();
@@ -938,6 +1107,24 @@ close_gsg() {
 
   // Make sure it's no longer doing anything before we destroy it.
   vkDeviceWaitIdle(_device);
+  release_ray_tracing_scenes();
+
+  // Release the back-ends of any upscalers that the application still holds.
+  pset<Upscaler *> upscalers;
+  upscalers.swap(_upscaler_backends);
+  for (Upscaler *upscaler : upscalers) {
+    upscaler->release_backend();
+  }
+
+  if (vulkandisplay_cat.is_debug()) {
+    vulkandisplay_cat.debug()
+      << "Created " << _num_pipelines_created << " graphics pipelines in "
+      << (_pipeline_create_time * 1000.0) << " ms total\n";
+  }
+
+  // Save the pipeline cache now, since the destructor may not be called if
+  // the application exits without closing the engine.
+  save_pipeline_cache();
 
   // Call finish_frame() on all frames.  We don't need to wait on the
   // semaphore due to the above call.
@@ -1020,6 +1207,7 @@ bool VulkanGraphicsStateGuardian::
 allocate_memory(VulkanMemoryBlock &block, const VkMemoryRequirements &reqs,
                 VulkanMemoryPolicy policy, bool linear) {
   //MutexHolder holder(_allocator_lock);
+  ++vulkan_stats.alloc_mem;
 
   VulkanGraphicsPipe *vkpipe;
   DCAST_INTO_R(vkpipe, get_pipe(), false);
@@ -1157,6 +1345,7 @@ allocate_memory(VulkanMemoryBlock &block, const VkMemoryRequirements &reqs,
   block = std::move(*result);
   delete result;
 
+  ++vulkan_stats.new_page;
   _memory_pages.push_back(std::move(page));
   return true;
 }
@@ -1212,6 +1401,87 @@ use_texture(Texture *texture, VkImageLayout layout,
 
   _render_cmd.add_barrier(tc, layout, stage_mask, access_mask);
   return tc;
+}
+
+/**
+ * Registers a function that is called on the draw thread right before the
+ * given output begins rendering, outside of any rendering pass, after all the
+ * outputs sorted before it have finished rendering.  It may record commands
+ * into get_command_buffer(), and should access textures via use_texture(),
+ * which takes care of uploading them and inserting the appropriate barriers.
+ * This replaces any function previously registered for this output.
+ */
+void VulkanGraphicsStateGuardian::
+set_pre_render_pass(GraphicsOutput *output, PreRenderPass pass) {
+  _pre_render_passes[output] = std::move(pass);
+}
+
+/**
+ * Removes the function registered with set_pre_render_pass() for the given
+ * output, if any.
+ */
+void VulkanGraphicsStateGuardian::
+clear_pre_render_pass(GraphicsOutput *output) {
+  _pre_render_passes.erase(output);
+}
+
+/**
+ * Called by the framebuffer right before it begins rendering the given
+ * output.  Runs the registered pre-render pass, and evaluates the output's
+ * upscaler, if any.
+ */
+void VulkanGraphicsStateGuardian::
+run_pre_render_pass(GraphicsOutput *output) {
+  Upscaler *upscaler = output->get_upscaler();
+  if (_pre_render_passes.empty() && upscaler == nullptr) {
+    return;
+  }
+  auto it = _pre_render_passes.find(output);
+  if (it != _pre_render_passes.end() && it->second) {
+    // The outputs sorted before this one have finished rendering, so their
+    // attachments are no longer in use as render targets.  Clear the
+    // framebuffer pointers, so that use_texture() accepts them.
+    _fb_color_tc = nullptr;
+    _fb_depth_tc = nullptr;
+    it->second(this, output);
+    // Make sure no barriers are left pending for the rendering pass.
+    _render_cmd.flush_barriers();
+  }
+  // The upscaler's scene and motion buffers are sorted before the output, so
+  // they have been rendered by now.
+  if (upscaler != nullptr && upscaler->get_output_texture() != nullptr && upscaler->has_output_texture()) {
+    _fb_color_tc = nullptr;
+    _fb_depth_tc = nullptr;
+    upscaler->evaluate(this);
+    _render_cmd.flush_barriers();
+  }
+}
+
+/**
+ * Returns the Vulkan instance, for application code that needs to access the
+ * Vulkan API directly.
+ */
+VkInstance VulkanGraphicsStateGuardian::
+get_vk_instance() const {
+  VulkanGraphicsPipe *pipe = (VulkanGraphicsPipe *)get_pipe();
+  return pipe->_instance;
+}
+
+/**
+ * Returns the physical device on which this GSG was created.
+ */
+VkPhysicalDevice VulkanGraphicsStateGuardian::
+get_vk_physical_device() const {
+  VulkanGraphicsPipe *pipe = (VulkanGraphicsPipe *)get_pipe();
+  return pipe->_gpu;
+}
+
+/**
+ * Records any pending pipeline barriers into the current command buffer.
+ */
+void VulkanGraphicsStateGuardian::
+flush_barriers() {
+  _render_cmd.flush_barriers();
 }
 
 /**
@@ -1506,6 +1776,12 @@ create_texture(VulkanTextureContext *tc) {
     tc->_mipmap_end = mipmap_end;
     tc->_generate_mipmaps = generate_mipmaps;
     tc->_pack_bgr8 = pack_bgr8;
+    tc->_swap_bgra8 = swap_bgra8;
+    {
+      int channels;
+      tc->_swap_rb_size = (uint8_t)rgb_swap_component_size(format, channels);
+      tc->_swap_rb_channels = (uint8_t)channels;
+    }
     tc->_supports_render_to_texture = render_to_texture;
 
     if (is_depth) {
@@ -1707,12 +1983,104 @@ create_texture(VulkanTextureContext *tc) {
     tc->_block = std::move(block);
     tc->_pack_bgr8 = pack_bgr8;
     tc->_swap_bgra8 = swap_bgra8;
+    {
+      int channels;
+      tc->_swap_rb_size = (uint8_t)rgb_swap_component_size(format, channels);
+      tc->_swap_rb_channels = (uint8_t)channels;
+    }
     tc->_supports_render_to_texture = render_to_texture;
   }
 
   // We can't upload it at this point because the texture lock is currently
   // held, so accessing the RAM image will cause a deadlock.
   return true;
+}
+
+/**
+ * Panda keeps RGB(A) RAM images in BGR(A) order whatever the component width
+ * (GL uploads them with GL_BGR/GL_BGRA; integer formats are the exception,
+ * GL_RGBA_INTEGER).  Vulkan has no BGR variants of the 16- and 32-bit
+ * formats, so for those, red and blue must be swapped on the way in and
+ * out.  Returns the component size in bytes (or 0 if no swap is needed) and
+ * the channel count.
+ */
+static int
+rgb_swap_component_size(VkFormat format, int &channels) {
+  switch (format) {
+  case VK_FORMAT_R16G16B16A16_UNORM:
+  case VK_FORMAT_R16G16B16A16_SNORM:
+  case VK_FORMAT_R16G16B16A16_SFLOAT:
+    channels = 4;
+    return 2;
+  case VK_FORMAT_R16G16B16_UNORM:
+  case VK_FORMAT_R16G16B16_SNORM:
+  case VK_FORMAT_R16G16B16_SFLOAT:
+    channels = 3;
+    return 2;
+  case VK_FORMAT_R32G32B32A32_SFLOAT:
+    channels = 4;
+    return 4;
+  case VK_FORMAT_R32G32B32_SFLOAT:
+    channels = 3;
+    return 4;
+  default:
+    channels = 0;
+    return 0;
+  }
+}
+
+/**
+ * Copies pixels while swapping their first and third components.  The source
+ * and destination may be the same.
+ */
+static void
+copy_swap_rb(uint8_t *dest, const uint8_t *src, size_t size, int comp_size, int channels) {
+  size_t pixel = (size_t)comp_size * channels;
+  const uint8_t *end = src + size - (size % pixel);
+
+  // The destination is usually a staging buffer in write-combined memory,
+  // which is very slow to read from, so we take care to only write to it.
+  if (comp_size == 4 && channels == 4 && (((uintptr_t)src | (uintptr_t)dest) & 3) == 0) {
+    const uint32_t *s = (const uint32_t *)src;
+    const uint32_t *e = (const uint32_t *)end;
+    uint32_t *d = (uint32_t *)dest;
+    for (; s < e; s += 4, d += 4) {
+      uint32_t r = s[0], g = s[1], b = s[2], a = s[3];
+      d[0] = b; d[1] = g; d[2] = r; d[3] = a;
+    }
+    return;
+  }
+  if (comp_size == 2 && channels == 4 && (((uintptr_t)src | (uintptr_t)dest) & 7) == 0) {
+    const uint64_t *s = (const uint64_t *)src;
+    const uint64_t *e = (const uint64_t *)end;
+    uint64_t *d = (uint64_t *)dest;
+    for (; s < e; ++s, ++d) {
+      uint64_t v = *s;
+      *d = (v & 0xffff0000ffff0000ull) | ((v & 0x000000000000ffffull) << 32) | ((v >> 32) & 0xffffull);
+    }
+    return;
+  }
+  uint8_t tmp[16];
+  nassertv(pixel <= sizeof(tmp));
+  const size_t c = (size_t)comp_size;
+  for (; src < end; src += pixel, dest += pixel) {
+    memcpy(tmp, src, pixel);
+    memcpy(tmp, src + 2 * c, c);
+    memcpy(tmp + 2 * c, src, c);
+    memcpy(dest, tmp, pixel);
+  }
+}
+
+/**
+ * Swaps red and blue of a downloaded image in place, if its format needs it.
+ */
+void
+vulkan_swap_rb_in_place(VkFormat format, uint8_t *data, size_t size) {
+  int channels;
+  int comp_size = rgb_swap_component_size(format, channels);
+  if (comp_size > 0) {
+    copy_swap_rb(data, data, size, comp_size, channels);
+  }
 }
 
 /**
@@ -1884,9 +2252,12 @@ upload_texture(VulkanTextureContext *tc, CompletionToken token) {
         uint32_t *dest32 = (uint32_t *)dest;
 
         for (; src32 < src32_end; ++src32) {
-          uint32_t v = *src32++;
+          uint32_t v = *src32;
           *dest32++ = (v & 0xff00ff00) | ((v & 0x00ff0000) >> 16) | ((v & 0x000000ff) << 16);
         }
+      }
+      else if (tc->_swap_rb_size > 0) {
+        copy_swap_rb(dest, src, src_size, tc->_swap_rb_size, tc->_swap_rb_channels);
       }
       else {
         memcpy(dest, src, src_size);
@@ -2328,6 +2699,7 @@ release_shader(ShaderContext *context) {
 VertexBufferContext *VulkanGraphicsStateGuardian::
 prepare_vertex_buffer(GeomVertexArrayData *array_data) {
   PStatTimer timer(_prepare_vertex_buffer_pcollector);
+  ++vulkan_stats.vb_prepare;
 
   VulkanGraphicsPipe *vkpipe;
   DCAST_INTO_R(vkpipe, get_pipe(), nullptr);
@@ -2341,6 +2713,10 @@ prepare_vertex_buffer(GeomVertexArrayData *array_data) {
 
   VkBuffer buffer;
   VulkanMemoryBlock block;
+  // Vulkan does not allow creating empty buffers, but the array may still be
+  // empty at this point, in which case update_vertex_buffer() will grow the
+  // buffer later.
+  data_size = std::max(data_size, (VkDeviceSize)16);
   if (!create_buffer(data_size, buffer, block,
                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      policy)) {
@@ -2371,16 +2747,31 @@ update_vertex_buffer(VulkanVertexBufferContext *vbc,
     PStatGPUTimer timer(this, _load_vertex_buffer_pcollector);
 
     VkDeviceSize num_bytes = reader->get_data_size_bytes();
+    ++vulkan_stats.vb_update;
+    vulkan_stats.vb_bytes += num_bytes;
     if (num_bytes != 0) {
       const unsigned char *client_pointer = reader->get_read_pointer(force);
       if (client_pointer == nullptr) {
         return false;
       }
 
+      if (num_bytes > (VkDeviceSize)vbc->get_data_size_bytes()) {
+        // The array has grown, so we need a larger buffer.
+        if (!regrow_buffer(num_bytes, vbc->_buffer, vbc->_block,
+                           VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           (reader->get_usage_hint() == GeomEnums::UH_stream)
+                           ? MP_stream_retained : MP_retained)) {
+          return false;
+        }
+        vbc->update_data_size_bytes(num_bytes);
+        vbc->_last_use_frame = 0;
+      }
+
       bool use_staging_buffer = true;
       if (vbc->_last_use_frame > _last_finished_frame) {
         // Still in use, so insert an execution dependency.
         // Surely there should be a more optimal way to do this...
+        ++vulkan_stats.vb_inuse;
         VkBufferMemoryBarrier2 barrier;
         barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
         barrier.pNext = nullptr;
@@ -2468,6 +2859,7 @@ release_vertex_buffer(VertexBufferContext *context) {
  */
 IndexBufferContext *VulkanGraphicsStateGuardian::
 prepare_index_buffer(GeomPrimitive *primitive) {
+  ++vulkan_stats.ib_prepare;
   PStatTimer timer(_prepare_index_buffer_pcollector);
 
   VulkanGraphicsPipe *vkpipe;
@@ -2494,6 +2886,7 @@ prepare_index_buffer(GeomPrimitive *primitive) {
 
   VkBuffer buffer;
   VulkanMemoryBlock block;
+  data_size = std::max(data_size, (VkDeviceSize)16);
   if (!create_buffer(data_size, buffer, block,
                      VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      policy)) {
@@ -2550,10 +2943,22 @@ update_index_buffer(VulkanIndexBufferContext *ibc,
         return false;
       }
 
+      if (num_bytes > (VkDeviceSize)ibc->get_data_size_bytes()) {
+        if (!regrow_buffer(num_bytes, ibc->_buffer, ibc->_block,
+                           VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           (reader->get_usage_hint() == GeomEnums::UH_stream)
+                           ? MP_stream_retained : MP_retained)) {
+          return false;
+        }
+        ibc->update_data_size_bytes(num_bytes);
+        ibc->_last_use_frame = 0;
+      }
+
       bool use_staging_buffer = true;
       if (ibc->_last_use_frame > _last_finished_frame) {
         // Still in use, so insert an execution dependency.
         // Surely there should be a more optimal way to do this...
+        ++vulkan_stats.vb_inuse;
         VkBufferMemoryBarrier2 barrier;
         barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
         barrier.pNext = nullptr;
@@ -2933,14 +3338,26 @@ dispatch_compute(int num_groups_x, int num_groups_y, int num_groups_z) {
   PStatGPUTimer timer(this, _current_sc->_compute_dispatch_pcollector);
 #endif
 
-  //TODO: must actually be outside render pass, and on a queue that supports
-  // compute.  Should we have separate pool/queue/buffer for compute?
+  // Compute dispatches are not allowed inside a rendering pass, so suspend
+  // the current rendering pass around the dispatch.  The barriers required by
+  // the compute shader are recorded in between, and the attachments are
+  // loaded again when the rendering pass is resumed.
+  VulkanFramebuffer *fb = _rendering_fb;
+  DrawableRegion *region = _rendering_region;
+  if (fb != nullptr) {
+    fb->end_rendering(this);
+  }
   VkPipeline pipeline = _current_sc->get_compute_pipeline(this);
   nassertv(pipeline != VK_NULL_HANDLE);
   _vkCmdBindPipeline(_render_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
   _render_cmd.flush_barriers();
 
   vkCmdDispatch(_render_cmd, num_groups_x, num_groups_y, num_groups_z);
+
+  if (fb != nullptr) {
+    // The bound pipelines and descriptor sets remain valid in the new pass.
+    fb->begin_rendering(this, region, true);
+  }
 }
 
 /**
@@ -3372,6 +3789,30 @@ begin_frame(Thread *current_thread, VkSemaphore wait_for) {
     }
   }
 
+  if (is_new_clock_frame && vulkan_frame_stats > 0 &&
+      ++vulkan_stats.frames >= (uint64_t)vulkan_frame_stats) {
+    VulkanFrameStats &st = vulkan_stats;
+    double n = (double)st.frames;
+    vulkandisplay_cat.info()
+      << "frame-stats " << st.frames << " frames:"
+      << " vb_prepare/f=" << st.vb_prepare / n
+      << " vb_update/f=" << st.vb_update / n
+      << " buf_inuse/f=" << st.vb_inuse / n
+      << " vb_kB/f=" << st.vb_bytes / n / 1024.0
+      << " ib_prepare/f=" << st.ib_prepare / n
+      << " alloc/f=" << st.alloc_mem / n
+      << " new_page=" << st.new_page
+      << " create_buffer/f=" << st.create_buffer / n
+      << " dset_alloc/f=" << st.dset_alloc / n
+      << " wait_ms/f=" << st.wait_ms / n << " (max " << st.wait_max << ")"
+      << " acquire_ms/f=" << st.acquire_ms / n << " (max " << st.acquire_max << ")"
+      << " present_ms/f=" << st.present_ms / n << " (max " << st.present_max << ")"
+      << " slow(>4ms) acquire=" << st.acquire_slow << " present=" << st.present_slow
+      << " sem_create=" << st.sem_create << " (" << st.sem_ms << " ms, max " << st.sem_max << ")"
+      << "\n";
+    st = VulkanFrameStats();
+  }
+
   if (is_new_clock_frame) {
 #ifdef DO_PSTATS
     if (!_timer_queries_active) {
@@ -3634,7 +4075,13 @@ finish_frame(FrameData &frame_data) {
   frame_data._pending_destroy_samplers.clear();
 
   for (VkSemaphore semaphore : frame_data._pending_destroy_semaphores) {
-    vkDestroySemaphore(_device, semaphore, nullptr);
+    // The frame that waited on this binary semaphore has completed, so it is
+    // unsignaled with no pending operations and may be reused.
+    if (vulkan_recycle_semaphores && !_closing_gsg && _free_semaphores.size() < 16) {
+      _free_semaphores.push_back(semaphore);
+    } else {
+      vkDestroySemaphore(_device, semaphore, nullptr);
+    }
   }
   frame_data._pending_destroy_semaphores.clear();
 
@@ -3859,7 +4306,39 @@ finish_one_frame() {
  */
 VkCommandBuffer VulkanGraphicsStateGuardian::
 create_command_buffer() {
-  while (_free_command_buffers.empty() && finish_one_frame()) {
+  // Reclaim command buffers from finished frames, but only wait for frames
+  // whose work has actually been submitted, since waiting for the frame that
+  // is currently being recorded would never complete.
+  while (_free_command_buffers.empty() &&
+         _frame_data_head != _frame_data_capacity) {
+    FrameData &oldest = _frame_data_pool[_frame_data_tail];
+    if (&oldest == _frame_data || oldest._watermark > _last_submitted_watermark) {
+      break;
+    }
+    finish_one_frame();
+  }
+
+  if (_free_command_buffers.empty()) {
+    // Grow the pool instead.
+    const uint32_t grow = 16;
+    VkCommandBufferAllocateInfo alloc_info;
+    alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc_info.pNext = nullptr;
+    alloc_info.commandPool = _cmd_pool;
+    alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc_info.commandBufferCount = grow;
+    _free_command_buffers.resize(grow);
+    VkResult err = vkAllocateCommandBuffers(_device, &alloc_info, &_free_command_buffers[0]);
+    if (err) {
+      _free_command_buffers.clear();
+      vulkan_error(err, "Failed to grow command buffer pool");
+      return VK_NULL_HANDLE;
+    }
+    _num_command_buffers += grow;
+    if (vulkandisplay_cat.is_debug()) {
+      vulkandisplay_cat.debug()
+        << "Grew command buffer pool to " << _num_command_buffers << "\n";
+    }
   }
 
   VkCommandBuffer handle = _free_command_buffers.back();
@@ -3880,6 +4359,9 @@ begin_command_buffer(VkSemaphore wait_for) {
   };
 
   VkCommandBuffer handle = create_command_buffer();
+  if (handle == VK_NULL_HANDLE) {
+    return VulkanCommandBuffer();
+  }
 
 #ifndef NDEBUG
   if (vulkandisplay_cat.is_spam()) {
@@ -4638,7 +5120,10 @@ framebuffer_copy_to_ram(Texture *tex, int view, int z, const DisplayRegion *dr,
     fbtc = _fb_depth_tc;
   }
 
-  nassertr(fbtc != nullptr, false);
+  if (fbtc == nullptr) {
+    // Nothing has been rendered to this target yet.
+    return false;
+  }
 
   //TODO: proper format checking and size calculation.
   Texture::ComponentType type = Texture::T_unsigned_byte;
@@ -4649,7 +5134,10 @@ framebuffer_copy_to_ram(Texture *tex, int view, int z, const DisplayRegion *dr,
 
   tex->setup_2d_texture(fbtc->_extent.width, fbtc->_extent.height, type, format);
 
-  return do_extract_image(fbtc, tex, view, z, request);
+  // An inverted output, such as an offscreen buffer, already stores its rows
+  // from the bottom up, as Panda expects.
+  bool flip_rows = !(dr != nullptr && dr->get_window() != nullptr && dr->get_window()->get_inverted());
+  return do_extract_image(fbtc, tex, view, z, request, flip_rows);
 }
 
 /**
@@ -4657,7 +5145,8 @@ framebuffer_copy_to_ram(Texture *tex, int view, int z, const DisplayRegion *dr,
  * Queues up a texture-to-RAM download.
  */
 bool VulkanGraphicsStateGuardian::
-do_extract_image(VulkanTextureContext *tc, Texture *tex, int view, int z, ScreenshotRequest *request) {
+do_extract_image(VulkanTextureContext *tc, Texture *tex, int view, int z, ScreenshotRequest *request,
+                 bool flip_rows) {
   VkDeviceSize buffer_size = tex->get_expected_ram_image_size();
 
   // Create a temporary buffer for transferring into.
@@ -4672,6 +5161,10 @@ do_extract_image(VulkanTextureContext *tc, Texture *tex, int view, int z, Screen
 
   // We tack this onto the existing command buffer, for now.
   VulkanCommandBuffer &cmd = _render_cmd;
+
+  // If this is a swapchain image that is about to be presented, it needs to
+  // be transitioned back to the present layout afterwards.
+  bool restore_present = (tc->_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
   // Issue a command to transition the image into a layout optimal for
   // transferring from.
@@ -4709,9 +5202,16 @@ do_extract_image(VulkanTextureContext *tc, Texture *tex, int view, int z, Screen
     vkCmdCopyBuffer(cmd, tc->_buffer, down._buffer, 1, &region);
   }
 
+  if (restore_present) {
+    cmd.add_barrier(tc, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, 0);
+  }
+
   down._texture = tex;
+  down._format = tc->_format;
   down._view = view;
   down._request = request;
+  down._flip_rows = flip_rows;
 
   // Issue a barrier to make sure that the previous copy operations on the
   // staging buffer are visible to host reads.
@@ -4928,12 +5428,37 @@ do_issue_depth_range(const DepthOffsetAttrib *target_depth_offset) {
 }
 
 /**
+ * Replaces a buffer with a new one of at least the given size (contents are
+ * not preserved).  The old buffer is destroyed once the current frame is done.
+ */
+bool VulkanGraphicsStateGuardian::
+regrow_buffer(VkDeviceSize size, VkBuffer &buffer, VulkanMemoryBlock &block,
+              VkBufferUsageFlags usage, VulkanMemoryPolicy policy) {
+  VkBuffer new_buffer;
+  VulkanMemoryBlock new_block;
+  if (!create_buffer(size, new_buffer, new_block, usage, policy)) {
+    vulkandisplay_cat.error()
+      << "Failed to grow buffer to " << size << " bytes.\n";
+    return false;
+  }
+  VulkanFrameData &frame_data = get_frame_data();
+  if (buffer != VK_NULL_HANDLE) {
+    frame_data._pending_destroy_buffers.push_back(buffer);
+  }
+  frame_data._pending_free.push_back(std::move(block));
+  buffer = new_buffer;
+  block = std::move(new_block);
+  return true;
+}
+
+/**
  * Shared code for creating a buffer and allocating memory for it.
  * @return true on success.
  */
 bool VulkanGraphicsStateGuardian::
 create_buffer(VkDeviceSize size, VkBuffer &buffer, VulkanMemoryBlock &block,
               int usage_flags, VulkanMemoryPolicy policy) {
+  ++vulkan_stats.create_buffer;
   VulkanGraphicsPipe *vkpipe;
   DCAST_INTO_R(vkpipe, get_pipe(), false);
 
@@ -5112,12 +5637,24 @@ create_attachment(VkFormat format, const VkExtent3D &extent,
  */
 VkSemaphore VulkanGraphicsStateGuardian::
 create_semaphore() {
+  if (!_free_semaphores.empty()) {
+    VkSemaphore semaphore = _free_semaphores.back();
+    _free_semaphores.pop_back();
+    return semaphore;
+  }
+  auto stats_t0 = std::chrono::steady_clock::now();
   VkSemaphoreCreateInfo semaphore_info = {};
   semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 
   VkSemaphore semaphore;
   VkResult
   err = vkCreateSemaphore(_device, &semaphore_info, nullptr, &semaphore);
+  {
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stats_t0).count();
+    ++vulkan_stats.sem_create;
+    vulkan_stats.sem_ms += ms;
+    vulkan_stats.sem_max = std::max(vulkan_stats.sem_max, ms);
+  }
   nassertr_always(err == VK_SUCCESS, VK_NULL_HANDLE);
   return semaphore;
 }
@@ -5128,6 +5665,7 @@ create_semaphore() {
 bool VulkanGraphicsStateGuardian::
 wait_semaphore(VkSemaphore semaphore, uint64_t value, uint64_t timeout) {
   PStatTimer timer(_wait_semaphore_pcollector);
+  auto stats_t0 = std::chrono::steady_clock::now();
   VkSemaphoreWaitInfo wait_info;
   wait_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
   wait_info.pNext = nullptr;
@@ -5136,6 +5674,11 @@ wait_semaphore(VkSemaphore semaphore, uint64_t value, uint64_t timeout) {
   wait_info.pSemaphores = &semaphore;
   wait_info.pValues = &value;
   VkResult err = vkWaitSemaphores(_device, &wait_info, timeout);
+  {
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stats_t0).count();
+    vulkan_stats.wait_ms += ms;
+    vulkan_stats.wait_max = std::max(vulkan_stats.wait_max, ms);
+  }
   if (err == VK_ERROR_DEVICE_LOST) {
     mark_new();
   }
@@ -5182,16 +5725,19 @@ choose_fb_config(FbConfig &out, FrameBufferProperties &props,
     props.set_float_color(false);
   }
   else if (props.get_rgb_color() || props.get_color_bits() > 0) {
+    // A request for RGB color needs all three channels, with at least 8 bits
+    // per channel, like OpenGL drivers provide.
+    const int min_rgb = props.get_rgb_color() ? 8 : 0;
     for (int i = 0; formats[i].r; ++i) {
-      if (formats[i].r >= props.get_red_bits() &&
-          formats[i].g >= props.get_green_bits() &&
-          formats[i].b >= props.get_blue_bits() &&
+      if (formats[i].r >= std::max(props.get_red_bits(), min_rgb) &&
+          formats[i].g >= std::max(props.get_green_bits(), min_rgb) &&
+          formats[i].b >= std::max(props.get_blue_bits(), min_rgb) &&
           formats[i].a >= props.get_alpha_bits() &&
           formats[i].rgb >= props.get_color_bits() &&
           formats[i].has_float >= props.get_float_color()) {
 
         // This format meets the requirements.
-        out._color_formats.push_back(VK_FORMAT_B8G8R8A8_SRGB);
+        out._color_formats.push_back(formats[i].format);
         props.set_rgba_bits(formats[i].r, formats[i].g,
                             formats[i].b, formats[i].a);
         break;
@@ -5219,6 +5765,10 @@ choose_fb_config(FbConfig &out, FrameBufferProperties &props,
       props.set_depth_bits(24);
     }
     props.set_stencil_bits(8);
+    // The combined image is bound as both depth and stencil attachment, so the
+    // pipeline's stencilAttachmentFormat must match it too
+    // (VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08917).
+    out._stencil_format = out._depth_format;
   }
   else if (props.get_depth_bits() > 0) {
     // Vulkan requires support for at least of one of these two formats.
@@ -5859,7 +6409,10 @@ make_pipeline(VulkanShaderContext *sc,
 
   VkResult err;
   VkPipeline pipeline;
+  double pipeline_t0 = TrueClock::get_global_ptr()->get_short_time();
   err = vkCreateGraphicsPipelines(_device, _pipeline_cache, 1, &pipeline_info, nullptr, &pipeline);
+  _num_pipelines_created++;
+  _pipeline_create_time += TrueClock::get_global_ptr()->get_short_time() - pipeline_t0;
   if (err) {
     vulkan_error(err, "Failed to create graphics pipeline");
     return VK_NULL_HANDLE;
@@ -5947,6 +6500,28 @@ get_attrib_descriptor_set(VkDescriptorSet &out,
     set._handle = VK_NULL_HANDLE;
   }
 
+  // Free the descriptor sets of attributes that have been deleted.  These
+  // would otherwise only be reclaimed when a new attribute happens to be
+  // allocated at the same address, which would exhaust the descriptor pool
+  // when shader inputs are changed every frame.  They are freed when the
+  // current frame is done, since earlier frames may still be using them.
+  if (map.size() >= 16) {
+    for (auto it = map.begin(); it != map.end();) {
+      VulkanShaderContext::DescriptorSet &dead = it->second;
+      if (dead._weak_ref != nullptr && dead._weak_ref->was_deleted()) {
+        if (!dead._weak_ref->unref()) {
+          delete dead._weak_ref;
+        }
+        if (dead._handle != VK_NULL_HANDLE) {
+          _frame_data->_pending_free_descriptor_sets.push_back(dead._handle);
+        }
+        it = map.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
   VulkanShaderContext::DescriptorSet set;
 
   VkDescriptorSetAllocateInfo alloc_info;
@@ -5955,6 +6530,7 @@ get_attrib_descriptor_set(VkDescriptorSet &out,
   alloc_info.descriptorPool = _descriptor_pool;
   alloc_info.descriptorSetCount = 1;
   alloc_info.pSetLayouts = &layout;
+  ++vulkan_stats.dset_alloc;
   VkResult err = vkAllocateDescriptorSets(_device, &alloc_info, &set._handle);
   if (err) {
     vulkan_error(err, "Failed to allocate descriptor set for attribute");
@@ -6652,6 +7228,11 @@ get_image_format(const Texture *texture) const {
   case Texture::F_luminance_alphamask:
     return (VkFormat)(VK_FORMAT_R8G8_UNORM + is_signed);
   case Texture::F_rgba16:
+    // Like in OpenGL, a 16-bit format with a float type is a half-float
+    // format.
+    if (component_type == Texture::T_half_float || component_type == Texture::T_float) {
+      return VK_FORMAT_R16G16B16A16_SFLOAT;
+    }
     return (VkFormat)(VK_FORMAT_R16G16B16A16_UNORM + is_signed);
   case Texture::F_rgba32:
     return VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -6664,10 +7245,25 @@ get_image_format(const Texture *texture) const {
   case Texture::F_depth_component32:
     return VK_FORMAT_D32_SFLOAT;
   case Texture::F_r16:
+    // Like in OpenGL, a 16-bit format with a float type is a half-float
+    // format.
+    if (component_type == Texture::T_half_float || component_type == Texture::T_float) {
+      return VK_FORMAT_R16_SFLOAT;
+    }
     return (VkFormat)(VK_FORMAT_R16_UNORM + is_signed);
   case Texture::F_rg16:
+    // Like in OpenGL, a 16-bit format with a float type is a half-float
+    // format.
+    if (component_type == Texture::T_half_float || component_type == Texture::T_float) {
+      return VK_FORMAT_R16G16_SFLOAT;
+    }
     return (VkFormat)(VK_FORMAT_R16G16_UNORM + is_signed);
   case Texture::F_rgb16:
+    // Like in OpenGL, a 16-bit format with a float type is a half-float
+    // format.
+    if (component_type == Texture::T_half_float || component_type == Texture::T_float) {
+      return VK_FORMAT_R16G16B16_SFLOAT;
+    }
     return (VkFormat)(VK_FORMAT_R16G16B16_UNORM + is_signed);
   case Texture::F_srgb:
     return VK_FORMAT_B8G8R8A8_SRGB;
@@ -6803,4 +7399,51 @@ lookup_image_format(VkFormat vk_format, Texture::Format &format,
     return false;
   }
   return true;
+}
+
+/**
+ * Writes the contents of the pipeline cache to disk, so that the next run can
+ * skip pipeline compilation.  Called before the cache is destroyed.
+ */
+void VulkanGraphicsStateGuardian::
+save_pipeline_cache() {
+  if (_pipeline_cache == VK_NULL_HANDLE || _pipeline_cache_filename.empty()) {
+    return;
+  }
+  size_t size = 0;
+  if (vkGetPipelineCacheData(_device, _pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) {
+    return;
+  }
+  if (size == _pipeline_cache_loaded_size) {
+    // Most likely nothing new was compiled; don't rewrite the file.
+    return;
+  }
+  std::string data(size, '\0');
+  if (vkGetPipelineCacheData(_device, _pipeline_cache, &size, &data[0]) != VK_SUCCESS) {
+    return;
+  }
+  data.resize(size);
+
+  // Write to a temporary file first, so that other processes never see a
+  // partially written file.
+  Filename tmp = Filename::binary_filename(_pipeline_cache_filename.get_fullpath() + ".tmp");
+  Filename(_pipeline_cache_filename).make_dir();
+  std::ofstream out;
+  if (!tmp.open_write(out, true)) {
+    vulkandisplay_cat.warning()
+      << "Could not write Vulkan pipeline cache to " << tmp << "\n";
+    return;
+  }
+  out.write(data.data(), data.size());
+  out.close();
+  if (!tmp.rename_to(_pipeline_cache_filename)) {
+    tmp.unlink();
+    return;
+  }
+  _pipeline_cache_loaded_size = size;
+  if (vulkandisplay_cat.is_debug()) {
+    vulkandisplay_cat.debug()
+      << "Saved " << size << " bytes of pipeline cache to "
+      << _pipeline_cache_filename << "\n";
+  }
 }

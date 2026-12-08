@@ -75,9 +75,18 @@ void VulkanFramebuffer::
 destroy(VulkanGraphicsStateGuardian *vkgsg) {
   VkDevice device = vkgsg->_device;
 
+  // The images may still be used by a frame that is being recorded or that is
+  // still executing, so they are destroyed when that frame has finished.  The
+  // frame being recorded may also be one that was ended without being
+  // submitted yet, as happens when nothing waits on an offscreen buffer.
+  VulkanFrameData *frame_data = vkgsg->_frame_data;
+  if (frame_data == nullptr) {
+    frame_data = vkgsg->_last_frame_data;
+  }
+
   for (Attachment &attach : _attachments) {
-    if (vkgsg->_last_frame_data != nullptr) {
-      attach._tc->release(*vkgsg->_last_frame_data);
+    if (frame_data != nullptr) {
+      attach._tc->release(*frame_data);
     } else {
       attach._tc->destroy_now(device);
     }
@@ -86,8 +95,8 @@ destroy(VulkanGraphicsStateGuardian *vkgsg) {
     }
 
     if (attach._resolve_tc != nullptr) {
-      if (vkgsg->_last_frame_data != nullptr) {
-        attach._resolve_tc->release(*vkgsg->_last_frame_data);
+      if (frame_data != nullptr) {
+        attach._resolve_tc->release(*frame_data);
       } else {
         attach._resolve_tc->destroy_now(device);
       }
@@ -101,12 +110,23 @@ destroy(VulkanGraphicsStateGuardian *vkgsg) {
 
 /**
  * Begins a dynamic rendering pass that renders into all of the attachments,
- * applying the clear settings from the given region.  Returns true on success.
+ * applying the clear settings from the given region.  If resume is true, this
+ * continues a pass that was interrupted, eg. by a compute dispatch.  Returns
+ * true on success.
  */
 bool VulkanFramebuffer::
-begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region) {
+begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region, bool resume) {
   VulkanCommandBuffer &cmd = vkgsg->_render_cmd;
   nassertr((VkCommandBuffer)cmd != VK_NULL_HANDLE, false);
+
+  // Give the application a chance to record commands for this output, while
+  // no rendering pass is open.  This is skipped when resuming the rendering
+  // pass after a compute dispatch.
+  if (!resume) {
+    if (GraphicsOutput *output = dynamic_cast<GraphicsOutput *>(region)) {
+      vkgsg->run_pre_render_pass(output);
+    }
+  }
 
   // Count the color attachments so that we can size the array.
   size_t num_color = 0;
@@ -156,7 +176,9 @@ begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region) {
       }
 
       if (tc->_aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) {
-        if (region->get_clear_active(DrawableRegion::RTP_depth)) {
+        if (resume) {
+          depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        } else if (region->get_clear_active(DrawableRegion::RTP_depth)) {
           depth_attachment.clearValue.depthStencil.depth = region->get_clear_depth();
           depth_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         } else {
@@ -172,7 +194,9 @@ begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region) {
       }
 
       if (tc->_aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
-        if (region->get_clear_active(DrawableRegion::RTP_stencil)) {
+        if (resume) {
+          stencil_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        } else if (region->get_clear_active(DrawableRegion::RTP_stencil)) {
           stencil_attachment.clearValue.depthStencil.stencil = region->get_clear_stencil();
           stencil_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         } else {
@@ -207,7 +231,9 @@ begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region) {
         color_attachments[render_info.colorAttachmentCount++];
       color_attachment = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
 
-      if (region->get_clear_active(DrawableRegion::RTP_color)) {
+      if (resume) {
+        color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+      } else if (region->get_clear_active(DrawableRegion::RTP_color)) {
         LColor clear_color = region->get_clear_value(DrawableRegion::RTP_color);
         color_attachment.clearValue.color.float32[0] = clear_color[0];
         color_attachment.clearValue.color.float32[1] = clear_color[1];
@@ -250,7 +276,28 @@ begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region) {
   cmd.flush_barriers();
   vkgsg->_vkCmdBeginRendering(cmd, &render_info);
   vkgsg->_fb_config = _config_id;
+  vkgsg->_rendering_fb = this;
+  vkgsg->_rendering_region = region;
   return true;
+}
+
+/**
+ * Makes the GSG's framebuffer readback operations use the (resolved) color and
+ * depth images of this framebuffer, without beginning a rendering pass.  This
+ * is used to read back the contents of a buffer in an FM_refresh frame.
+ */
+void VulkanFramebuffer::
+bind_for_readback(VulkanGraphicsStateGuardian *vkgsg) const {
+  vkgsg->_fb_color_tc = nullptr;
+  vkgsg->_fb_depth_tc = nullptr;
+  for (const Attachment &attach : _attachments) {
+    VulkanTextureContext *tc = (attach._resolve_tc != nullptr) ? attach._resolve_tc : attach._tc;
+    if (is_depth_stencil(attach)) {
+      vkgsg->_fb_depth_tc = tc;
+    } else if (vkgsg->_fb_color_tc == nullptr) {
+      vkgsg->_fb_color_tc = tc;
+    }
+  }
 }
 
 /**
@@ -262,6 +309,7 @@ void VulkanFramebuffer::
 end_rendering(VulkanGraphicsStateGuardian *vkgsg) {
   VulkanCommandBuffer &cmd = vkgsg->_render_cmd;
   vkgsg->_vkCmdEndRendering(cmd);
+  vkgsg->_rendering_fb = nullptr;
 
   for (Attachment &attach : _attachments) {
     VkPipelineStageFlags2 write_stage_mask;
