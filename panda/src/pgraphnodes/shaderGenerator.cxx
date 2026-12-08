@@ -460,6 +460,14 @@ analyze_renderstate(ShaderKey &key, const RenderState *rs) {
     }
   }
 
+  // Always perform the alpha test in the generated shader, since not every
+  // back-end has a fixed-function alpha test (Vulkan and core-profile OpenGL
+  // don't).  The GSG skips its own alpha test when the shader subsumes it.
+  if (have_alpha_test && (key._flags & ShaderKey::F_ALPHA_TEST_MASK) == 0) {
+    key._flags |= (alpha_test->get_mode() & 0x7) << ShaderKey::F_ALPHA_TEST_SHIFT;
+    key._alpha_test_ref = alpha_test->get_reference_alpha();
+  }
+
   if (have_alpha_blend || have_alpha_test) {
     key._flags |= ShaderKey::F_calc_primary_alpha;
   }
