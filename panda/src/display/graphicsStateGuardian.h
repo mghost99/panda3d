@@ -283,7 +283,7 @@ PUBLISHED:
 #endif // !NDEBUG || !CPPPARSER
 
 PUBLISHED:
-  void precompile_shaders(const NodePath &scene);
+  virtual void precompile_shaders(const NodePath &scene);
   std::string get_preferred_upscaler();
   MAKE_PROPERTY(preferred_upscaler, get_preferred_upscaler);
 

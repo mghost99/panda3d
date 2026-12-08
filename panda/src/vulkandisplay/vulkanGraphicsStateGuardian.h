@@ -57,6 +57,7 @@ public:
 
   void destroy_device();
   virtual void close_gsg();
+  virtual void precompile_shaders(const NodePath &scene);
 
   virtual std::string get_driver_vendor();
   virtual std::string get_driver_renderer();
@@ -331,6 +332,10 @@ private:
   size_t _num_pipelines_created = 0;
   double _pipeline_create_time = 0.0;
   void save_pipeline_cache();
+  static void save_pipeline_caches();
+  static Mutex _pipeline_cache_gsgs_lock;
+  static pvector<VulkanGraphicsStateGuardian *> _pipeline_cache_gsgs;
+  static bool _pipeline_cache_atexit_registered;
   VkDescriptorPool _descriptor_pool = VK_NULL_HANDLE;
   VulkanShaderContext *_default_sc = nullptr;
   Shader *_current_shader = nullptr;

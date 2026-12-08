@@ -26,6 +26,8 @@
 #include "upscaler.h"
 #include "virtualFileSystem.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <numeric>
 #include <fstream>
 #include <sstream>
@@ -610,6 +612,23 @@ reset() {
     vulkan_error(err, "Failed to create pipeline cache");
   }
 
+  // Save the pipeline cache when the process exits, even if the GSG is never
+  // destroyed, such as when the application calls sys.exit() while it still
+  // holds a reference to it.
+  {
+    MutexHolder holder(_pipeline_cache_gsgs_lock);
+    if (!_pipeline_cache_atexit_registered) {
+      atexit(&VulkanGraphicsStateGuardian::save_pipeline_caches);
+      _pipeline_cache_atexit_registered = true;
+    }
+    auto begin = _pipeline_cache_gsgs.begin();
+    pvector<VulkanGraphicsStateGuardian *>::iterator it =
+      std::find(begin, _pipeline_cache_gsgs.end(), this);
+    if (it == _pipeline_cache_gsgs.end()) {
+      _pipeline_cache_gsgs.push_back(this);
+    }
+  }
+
   //TODO: dynamic allocation, create more pools if we run out
   VkDescriptorPoolSize pool_sizes[] = {
     {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096},
@@ -1063,7 +1082,17 @@ destroy_device() {
   vkDestroyDescriptorPool(_device, _descriptor_pool, nullptr);
   vkDestroySampler(_device, _shadow_sampler, nullptr);
   save_pipeline_cache();
+  {
+    MutexHolder holder(_pipeline_cache_gsgs_lock);
+    auto begin = _pipeline_cache_gsgs.begin();
+    pvector<VulkanGraphicsStateGuardian *>::iterator it =
+      std::find(begin, _pipeline_cache_gsgs.end(), this);
+    if (it != _pipeline_cache_gsgs.end()) {
+      _pipeline_cache_gsgs.erase(it);
+    }
+  }
   vkDestroyPipelineCache(_device, _pipeline_cache, nullptr);
+  _pipeline_cache = VK_NULL_HANDLE;
   vkDestroyCommandPool(_device, _cmd_pool, nullptr);
 
   if (_null_vertex_buffer != VK_NULL_HANDLE) {
@@ -7403,6 +7432,34 @@ lookup_image_format(VkFormat vk_format, Texture::Format &format,
     return false;
   }
   return true;
+}
+
+Mutex VulkanGraphicsStateGuardian::_pipeline_cache_gsgs_lock;
+pvector<VulkanGraphicsStateGuardian *>
+  VulkanGraphicsStateGuardian::_pipeline_cache_gsgs;
+bool VulkanGraphicsStateGuardian::_pipeline_cache_atexit_registered = false;
+
+/**
+ * Saves the pipeline caches of all GSGs that have not been destroyed yet.
+ * Registered with atexit(), so that the caches are written when the process
+ * exits without destroying the GSGs.
+ */
+void VulkanGraphicsStateGuardian::
+save_pipeline_caches() {
+  MutexHolder holder(_pipeline_cache_gsgs_lock);
+  for (VulkanGraphicsStateGuardian *gsg : _pipeline_cache_gsgs) {
+    gsg->save_pipeline_cache();
+  }
+}
+
+/**
+ * Saves the pipeline cache, so that pipelines compiled ahead of time are not
+ * lost if the application exits without shutting down the GSG.
+ */
+void VulkanGraphicsStateGuardian::
+precompile_shaders(const NodePath &scene) {
+  GraphicsStateGuardian::precompile_shaders(scene);
+  save_pipeline_cache();
 }
 
 /**
