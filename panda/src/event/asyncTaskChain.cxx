@@ -756,7 +756,11 @@ service_one_task(AsyncTaskChain::AsyncTaskChainThread *thread) {
           // The task had an exception and wants to raise a big flag.
           task->_state = AsyncTask::S_active;
           _next_active.push_back(task);
-          if (_state == S_started) {
+          // The state may also be S_initial, if the task stopped the threads
+          // before raising the exception, eg. by removing all windows.  We
+          // must still stop polling, or the remaining tasks would run with
+          // the exception still set.
+          if (_state == S_started || _state == S_initial) {
             _state = S_interrupted;
             _cvar.notify_all();
           }
