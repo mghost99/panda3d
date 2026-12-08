@@ -28,6 +28,8 @@
 #include "mouseAndKeyboard.h"
 #include "nativeWindowHandle.h"
 #include "parasiteBuffer.h"
+#include "rayTracingScene.h"
+#include "upscaler.h"
 #include "pandaSystem.h"
 #include "screenshotRequest.h"
 #include "shaderInputBinding_impls.h"
@@ -488,6 +490,18 @@ ConfigVariableColor background_color
  PRC_DESC("Specifies the rgb(a) value of the default background color for a "
           "new window or offscreen buffer."));
 
+ConfigVariableString default_upscaler
+("upscaler", "none",
+ PRC_DESC("The upscaler with which ShowBase renders the 3-D scene of the main "
+          "window: \"none\" for no upscaling, the name of a back-end such as "
+          "\"dlss\", or \"auto\" to pick the best back-end that the graphics "
+          "device supports, if any.  See Upscaler::make()."));
+
+ConfigVariableString upscaler_quality
+("upscaler-quality", "quality",
+ PRC_DESC("The quality mode of the upscaler selected by the upscaler variable: "
+          "native, quality, balanced, performance or ultra-performance."));
+
 ConfigVariableBool sync_video
 ("sync-video", true,
  PRC_DESC("Configure this true to request the rendering to sync to the video "
@@ -544,12 +558,14 @@ init_libdisplay() {
   MouseAndKeyboard::init_type();
   NativeWindowHandle::init_type();
   ParasiteBuffer::init_type();
+  RayTracingScene::init_type();
   ScreenshotRequest::init_type();
   StandardMunger::init_type();
   StereoDisplayRegion::init_type();
 #ifdef SUPPORT_SUBPROCESS_WINDOW
   SubprocessWindow::init_type();
 #endif
+  Upscaler::init_type();
   WindowHandle::init_type();
   WindowHandle::OSHandle::init_type();
 

@@ -767,6 +767,12 @@ render_frame() {
       } else {
         new_windows.push_back(win);
 
+        // An upscaler needs to apply this frame's camera jitter and adapt to
+        // the output's size before the cull traversal.
+        if (win->get_upscaler() != nullptr) {
+          win->get_upscaler()->prepare_frame(current_thread);
+        }
+
         // Let's calculate each scene's bounding volume here in App, before we
         // cycle the pipeline.  The cull traversal will calculate it anyway,
         // but if we calculate it in App first before it gets calculated in

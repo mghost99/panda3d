@@ -886,6 +886,12 @@ PUBLISHED:
 
   EXTENSION(void set_collide_owner(PyObject *owner));
 
+  // Hardware ray tracing: a RayTracingScene over an ancestor builds its
+  // acceleration structures from the GeomNodes under nodes marked here.
+  INLINE void set_ray_traced(bool ray_traced = true);
+  INLINE void clear_ray_traced();
+  INLINE bool is_ray_traced() const;
+
   // Comparison methods
   INLINE bool operator == (const NodePath &other) const;
   INLINE bool operator != (const NodePath &other) const;

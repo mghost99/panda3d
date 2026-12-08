@@ -487,6 +487,14 @@ get_child_sort() const {
 }
 
 /**
+ * Returns the upscaler set by set_upscaler(), or NULL if there is none.
+ */
+INLINE Upscaler *GraphicsOutput::
+get_upscaler() const {
+  return _upscaler;
+}
+
+/**
  * When the GraphicsOutput is in triggered copy mode, this function triggers
  * the copy (at the end of the next frame).
  * @returns a future that can be awaited.

@@ -2065,6 +2065,34 @@ get_net_tag(const std::string &key) const {
 }
 
 /**
+ * Marks this node (and everything below it) for hardware ray tracing: a
+ * RayTracingScene whose root is above it puts its GeomNodes into the scene's
+ * acceleration structures.  set_ray_traced(false) keeps a subtree out of an
+ * otherwise ray-traced model.
+ */
+INLINE void NodePath::
+set_ray_traced(bool ray_traced) {
+  set_tag("p3d-ray-traced", ray_traced ? "1" : "0");
+}
+
+/**
+ * Removes the ray-traced mark set on this node (an ancestor's still counts).
+ */
+INLINE void NodePath::
+clear_ray_traced() {
+  clear_tag("p3d-ray-traced");
+}
+
+/**
+ * Returns true if this node is ray traced: marked with set_ray_traced() on
+ * itself or on its nearest marked ancestor.
+ */
+INLINE bool NodePath::
+is_ray_traced() const {
+  return get_net_tag("p3d-ray-traced") == "1";
+}
+
+/**
  * Returns true if the indicated tag value has been defined on this node or on
  * any ancestor node, or false otherwise.  See also has_tag().
  */

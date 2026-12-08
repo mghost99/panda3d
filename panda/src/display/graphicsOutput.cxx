@@ -163,6 +163,41 @@ GraphicsOutput(GraphicsEngine *engine, GraphicsPipe *pipe,
 }
 
 /**
+ * Renders the given display region, or the output's main 3-D display region
+ * if none is given, through the indicated upscaler: the region is rendered at
+ * a reduced size into a separate buffer, and the upscaled result is displayed
+ * in its place.  Any upscaler that was previously set is removed first.
+ * Passing NULL is equivalent to calling clear_upscaler().
+ *
+ * Returns false, leaving the output unchanged, if the upscaler cannot be used
+ * with this output.  See Upscaler for more information.
+ */
+bool GraphicsOutput::
+set_upscaler(Upscaler *upscaler, DisplayRegion *region) {
+  clear_upscaler();
+  if (upscaler == nullptr) {
+    return true;
+  }
+  if (!upscaler->attach(this, region)) {
+    return false;
+  }
+  _upscaler = upscaler;
+  return true;
+}
+
+/**
+ * Removes the upscaler set by set_upscaler(), so that the display region is
+ * rendered directly into this output again.
+ */
+void GraphicsOutput::
+clear_upscaler() {
+  if (_upscaler != nullptr) {
+    _upscaler->detach();
+    _upscaler = nullptr;
+  }
+}
+
+/**
  *
  */
 GraphicsOutput::

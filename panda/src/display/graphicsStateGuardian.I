@@ -644,6 +644,15 @@ get_supports_two_sided_stencil() const {
 }
 
 /**
+ * Returns true if this particular GSG supports hardware ray tracing, which is
+ * required for using a RayTracingScene.
+ */
+INLINE bool GraphicsStateGuardian::
+get_supports_ray_tracing() const {
+  return _supports_ray_tracing;
+}
+
+/**
  * Returns true if this particular GSG supports hardware geometry instancing:
  * the ability to render multiple copies of a model.  In OpenGL, this is done
  * using the EXT_draw_instanced extension.

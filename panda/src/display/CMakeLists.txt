@@ -24,6 +24,7 @@ set(P3DISPLAY_HEADERS
   nativeWindowHandle.I nativeWindowHandle.h
   parasiteBuffer.I parasiteBuffer.h
   pStatGPUTimer.I pStatGPUTimer.h
+  rayTracingScene.I rayTracingScene.h
   windowHandle.I windowHandle.h
   windowProperties.I windowProperties.h
   renderBuffer.h
@@ -34,6 +35,7 @@ set(P3DISPLAY_HEADERS
   displayInformation.h
   subprocessWindow.h subprocessWindow.I
   touchInfo.h
+  upscaler.I upscaler.h
 )
 
 set(P3DISPLAY_SOURCES
@@ -61,6 +63,7 @@ set(P3DISPLAY_SOURCES
   mouseAndKeyboard.cxx
   nativeWindowHandle.cxx
   parasiteBuffer.cxx
+  rayTracingScene.cxx
   windowHandle.cxx
   windowProperties.cxx
   screenshotRequest.cxx
@@ -68,6 +71,7 @@ set(P3DISPLAY_SOURCES
   stereoDisplayRegion.cxx
   subprocessWindow.cxx
   touchInfo.cxx
+  upscaler.cxx
 )
 
 set(P3DISPLAY_IGATEEXT

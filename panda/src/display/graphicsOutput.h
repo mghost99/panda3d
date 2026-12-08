@@ -42,6 +42,7 @@
 #include "updateSeq.h"
 #include "asyncFuture.h"
 #include "screenshotRequest.h"
+#include "upscaler.h"
 
 class PNMImage;
 class GraphicsEngine;
@@ -197,6 +198,11 @@ PUBLISHED:
   INLINE int get_child_sort() const;
   MAKE_PROPERTY(child_sort, get_child_sort, set_child_sort);
 
+  bool set_upscaler(Upscaler *upscaler, DisplayRegion *region = nullptr);
+  INLINE Upscaler *get_upscaler() const;
+  void clear_upscaler();
+  MAKE_PROPERTY(upscaler, get_upscaler);
+
   INLINE AsyncFuture *trigger_copy();
 
   INLINE DisplayRegion *make_display_region();
@@ -338,6 +344,7 @@ protected:
   DisplayRegion *_prev_page_dr;
   PT(GeomNode) _texture_card;
   PT(AsyncFuture) _trigger_copy;
+  PT(Upscaler) _upscaler;
 
   class RenderTexture {
   public:

@@ -7,6 +7,7 @@
 #include "mouseAndKeyboard.cxx"
 #include "nativeWindowHandle.cxx"
 #include "parasiteBuffer.cxx"
+#include "rayTracingScene.cxx"
 #include "standardMunger.cxx"
 #include "touchInfo.cxx"
 #include "screenshotRequest.cxx"
@@ -16,5 +17,6 @@
 #ifdef IS_OSX
 #include "subprocessWindowBuffer.cxx"
 #endif
+#include "upscaler.cxx"
 #include "windowHandle.cxx"
 #include "windowProperties.cxx"

@@ -49,6 +49,7 @@
 #include "texGenAttrib.h"
 #include "textureAttrib.h"
 #include "shaderGenerator.h"
+#include "nodePath.h"
 
 class DrawableRegion;
 class GraphicsEngine;
@@ -168,6 +169,7 @@ PUBLISHED:
   INLINE bool get_supports_hlsl() const;
   INLINE bool get_supports_stencil() const;
   INLINE bool get_supports_two_sided_stencil() const;
+  INLINE bool get_supports_ray_tracing() const;
   INLINE bool get_supports_geometry_instancing() const;
   INLINE bool get_supports_indirect_draw() const;
 
@@ -224,6 +226,7 @@ PUBLISHED:
   MAKE_PROPERTY(supports_hlsl, get_supports_hlsl);
   MAKE_PROPERTY(supports_stencil, get_supports_stencil);
   MAKE_PROPERTY(supports_two_sided_stencil, get_supports_two_sided_stencil);
+  MAKE_PROPERTY(supports_ray_tracing, get_supports_ray_tracing);
   MAKE_PROPERTY(supports_geometry_instancing, get_supports_geometry_instancing);
   MAKE_PROPERTY(supports_indirect_draw, get_supports_indirect_draw);
   MAKE_PROPERTY(supports_occlusion_query, get_supports_occlusion_query);
@@ -280,6 +283,9 @@ PUBLISHED:
 #endif // !NDEBUG || !CPPPARSER
 
 PUBLISHED:
+  std::string get_preferred_upscaler();
+  MAKE_PROPERTY(preferred_upscaler, get_preferred_upscaler);
+
   virtual bool has_extension(std::string_view extension) const;
 
   virtual std::string get_driver_vendor();
@@ -649,6 +655,7 @@ protected:
   bool _supports_stencil;
   bool _supports_stencil_wrap;
   bool _supports_two_sided_stencil;
+  bool _supports_ray_tracing;
   bool _supports_geometry_instancing;
   bool _supports_indirect_draw;
 

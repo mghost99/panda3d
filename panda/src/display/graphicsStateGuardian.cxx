@@ -59,6 +59,7 @@
 #include "fogAttrib.h"
 #include "renderModeAttrib.h"
 #include "config_pstatclient.h"
+#include "upscaler.h"
 
 #include <limits.h>
 
@@ -255,6 +256,7 @@ GraphicsStateGuardian(CoordinateSystem internal_coordinate_system,
   _supports_stencil = false;
   _supports_stencil_wrap = false;
   _supports_two_sided_stencil = false;
+  _supports_ray_tracing = false;
   _supports_geometry_instancing = false;
   _supports_indirect_draw = false;
 
@@ -2677,6 +2679,15 @@ ensure_generated_shader(const RenderState *state) {
       state->_generated_shader_seq = _generated_shader_seq;
     }
   }
+}
+
+/**
+ * Returns the name of the upscaler back-end that Upscaler::make("auto")
+ * selects for this GSG, such as "dlss", or "none" if this GSG supports none.
+ */
+std::string GraphicsStateGuardian::
+get_preferred_upscaler() {
+  return Upscaler::choose(this);
 }
 
 /**
