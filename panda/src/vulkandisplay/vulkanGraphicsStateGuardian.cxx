@@ -26,6 +26,7 @@
 #include "upscaler.h"
 #include "virtualFileSystem.h"
 
+#include <numeric>
 #include <fstream>
 #include <sstream>
 
@@ -2161,10 +2162,13 @@ upload_texture(VulkanTextureContext *tc, CompletionToken token) {
   nassertd(optimal_align > 0) {
     optimal_align = 1;
   }
-  if (optimal_align < 4) {
-    //FIXME: texel size
-    optimal_align = 4;
+  // Each level must also start at a multiple of the texel block size (and
+  // of 4 bytes); a float RGBA texture, for one, has 16-byte texels.
+  VkDeviceSize texel_size = 16;
+  if (texture->get_ram_image_compression() == Texture::CM_off) {
+    texel_size = tc->_pack_bgr8 ? 4 : (VkDeviceSize)texture->get_num_components() * texture->get_component_width();
   }
+  optimal_align = std::lcm(std::lcm(optimal_align, texel_size), (VkDeviceSize)4);
 
   // Add up the total size of the staging buffer to create.
   for (int n = tc->_mipmap_begin; n < tc->_mipmap_end; ++n) {
