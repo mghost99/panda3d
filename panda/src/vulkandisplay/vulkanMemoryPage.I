@@ -112,6 +112,7 @@ INLINE void VulkanMemoryPage::
 unmap_persistent() {
   if (--_persistent_ptr_count == 0) {
     vkUnmapMemory(_device, _memory);
+    _persistent_ptr = nullptr;
   }
 }
 
