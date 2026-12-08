@@ -78,7 +78,7 @@ PLATFORM = None
 COPY_PYTHON = True
 
 PkgListSet(["PYTHON", "DIRECT",                        # Python support
-  "GL", "VULKAN"] + DXVERSIONS + ["TINYDISPLAY",       # 3D graphics
+  "GL", "VULKAN", "DLSS"] + DXVERSIONS + ["TINYDISPLAY", # 3D graphics
   "EGL", "GLES", "GLES2",                              # OpenGL (ES) integration
   "EIGEN",                                             # Linear algebra acceleration
   "OPENAL", "FMODEX",                                  # Audio playback
@@ -938,6 +938,42 @@ if (COMPILER=="GCC"):
                 LibName("VULKAN", os.path.join(SDK["VULKAN"], "lib", "libvulkan.so"))
         else:
             SmartPkgEnable("VULKAN", "", ("vulkan"), "vulkan/vulkan.h")
+
+        # The NVIDIA DLSS SDK (NGX), for the Vulkan upscaler.  It is looked
+        # for in the directory given by the DLSS_SDK environment variable, or
+        # in thirdparty/<platform>/dlss.  The SDK supports Windows and Linux on
+        # x86_64; there is no DLSS on macOS.
+        dlss_target = GetTarget() in ("windows", "linux") and GetTargetArch() in ("x64", "x86_64", "amd64")
+        if not PkgSkip("DLSS") and not PkgSkip("VULKAN") and dlss_target:
+            dlss_dir = os.environ.get("DLSS_SDK")
+            if not dlss_dir and GetThirdpartyDir() is not None:
+                dlss_dir = GetThirdpartyDir() + "dlss"
+
+            dlss_lib = None
+            if dlss_dir and GetTarget() == "windows":
+                # nvsdk_ngx_d.lib is built against the dynamic CRT (/MD), like
+                # Panda3D; nvsdk_ngx_s.lib is for the static CRT.
+                dlss_lib = os.path.join(dlss_dir, "lib", "Windows_x86_64", "x64", "nvsdk_ngx_d.lib")
+            elif dlss_dir:
+                dlss_lib = os.path.join(dlss_dir, "lib", "Linux_x86_64", "libnvsdk_ngx.a")
+
+            if dlss_lib and os.path.isfile(dlss_lib) and \
+               os.path.isfile(os.path.join(dlss_dir, "include", "nvsdk_ngx.h")):
+                IncDirectory("DLSS", os.path.join(dlss_dir, "include"))
+                LibName("DLSS", dlss_lib)
+                if GetTarget() == "linux":
+                    LibName("DLSS", "-ldl")
+                    LibName("DLSS", "-lstdc++fs")
+                SDK["DLSS"] = dlss_dir
+            elif PkgHasCustomLocation("DLSS") and GetTarget() == "linux":
+                SmartPkgEnable("DLSS", "", ("nvsdk_ngx", "dl", "stdc++fs"), "nvsdk_ngx.h")
+            else:
+                PkgDisable("DLSS")
+
+            if not PkgSkip("DLSS"):
+                DefSymbol("DLSS", "HAVE_DLSS", "1")
+        else:
+            PkgDisable("DLSS")
 
         # Copy freetype libraries to be specified after harfbuzz libraries as well,
         # because there's a circular dependency between the two libraries.
@@ -3132,6 +3168,20 @@ else:
 #
 ##########################################################################################
 
+# Copy the DLSS runtime next to the Panda3D libraries, where the Vulkan
+# display module looks for it.  NVIDIA permits redistributing it.
+if not PkgSkip("DLSS") and "DLSS" in SDK:
+    if GetTarget() == 'windows':
+        dlss_runtimes = glob.glob(os.path.join(SDK["DLSS"], "lib", "Windows_x86_64", "rel", "nvngx_dlss.dll"))
+        dlss_target_dir = GetOutputDir() + "/bin/"
+    else:
+        dlss_runtimes = glob.glob(os.path.join(SDK["DLSS"], "lib", "Linux_x86_64", "rel", "libnvidia-ngx-dlss.so.*"))
+        dlss_target_dir = GetOutputDir() + "/lib/"
+    if not dlss_runtimes:
+        Warn("Could not find the DLSS runtime library in", SDK["DLSS"])
+    for dlss_runtime in dlss_runtimes:
+        CopyFile(dlss_target_dir, dlss_runtime)
+
 tp_dir = GetThirdpartyDir()
 if tp_dir is not None:
     dylibs = {}
@@ -4884,7 +4934,7 @@ if GetTarget() != 'android' and not PkgSkip("EGL") and not PkgSkip("GLES2"):
 #
 
 if not PkgSkip("VULKAN"):
-  OPTS=['DIR:panda/src/vulkandisplay', 'DIR:panda/src/vulkandisplay', 'BUILDING:VULKANDISPLAY', 'VULKAN', 'SPIRV-TOOLS']
+  OPTS=['DIR:panda/src/vulkandisplay', 'DIR:panda/src/vulkandisplay', 'BUILDING:VULKANDISPLAY', 'VULKAN', 'SPIRV-TOOLS', 'DLSS']
   TargetAdd('p3vulkandisplay_composite1.obj', opts=OPTS, input='p3vulkandisplay_composite1.cxx')
   TargetAdd('libp3vulkandisplay.dll', input='p3vulkandisplay_composite1.obj')
   if GetTarget() == 'windows':
@@ -4895,7 +4945,7 @@ if not PkgSkip("VULKAN"):
     TargetAdd('libp3vulkandisplay.dll', opts=['MODULE', 'VULKAN', 'CARBON', 'QUARTZ'])
   else:
     TargetAdd('libp3vulkandisplay.dll', input='p3x11display_composite1.obj')
-    TargetAdd('libp3vulkandisplay.dll', opts=['MODULE', 'VULKAN', 'X11', 'XRANDR', 'XF86DGA', 'XCURSOR'])
+    TargetAdd('libp3vulkandisplay.dll', opts=['MODULE', 'VULKAN', 'X11', 'XRANDR', 'XF86DGA', 'XCURSOR', 'DLSS'])
   TargetAdd('libp3vulkandisplay.dll', input=COMMON_PANDA_LIBS)
 
 #

@@ -1282,6 +1282,16 @@ class build_apps(setuptools.Command):
                 search_path = [os.path.dirname(source_path)]
                 self.copy_with_dependencies(source_path, target_path, search_path)
 
+        # The Vulkan display module loads the DLSS runtime on demand, if the
+        # wheel contains it.
+        if 'p3vulkandisplay' in self.plugins:
+            for lib in p3dwhl.namelist():
+                basename = os.path.basename(lib)
+                if basename == 'nvngx_dlss.dll' or basename.startswith('libnvidia-ngx-dlss.so.'):
+                    source_path = os.path.join(p3dwhlfn, lib)
+                    target_path = os.path.join(binary_dir, basename)
+                    self.copy(source_path, target_path)
+
         # Copy any shared objects we need
         for module, source_path in freezer_extras:
             if source_path is not None:

@@ -75,7 +75,7 @@ ABI_TAG = get_abi_tag()
 EXCLUDE_EXT = [".pyc", ".pyo", ".N", ".prebuilt", ".xcf", ".plist", ".vcproj", ".sln"]
 
 # Plug-ins to install.
-PLUGIN_LIBS = ["pandagl", "pandagles", "pandagles2", "pandadx9", "p3tinydisplay", "p3ptloader", "p3assimp", "p3ffmpeg", "p3openal_audio", "p3fmod_audio", "p3headlessgl"]
+PLUGIN_LIBS = ["pandagl", "pandagles", "pandagles2", "pandadx9", "p3tinydisplay", "p3ptloader", "p3assimp", "p3ffmpeg", "p3openal_audio", "p3fmod_audio", "p3headlessgl", "p3vulkandisplay"]
 
 # Libraries included in manylinux ABI that should be ignored.  See PEP 513/571/599.
 MANYLINUX_LIBS = [
@@ -430,15 +430,19 @@ class WheelFile(object):
         self.write_file(target_path, source_path)
         return target_path
 
-    def write_file(self, target_path, source_path):
-        """Adds the given file to the .whl file."""
+    def write_file(self, target_path, source_path, verbatim=False):
+        """Adds the given file to the .whl file.  If verbatim is True, a shared
+        library is added as-is, without adjusting its rpath or dependencies,
+        which is required for libraries that are signed."""
 
         orig_source_path = source_path
 
         # If this is a .so file, we should set the rpath appropriately.
         temp = None
         basename, ext = os.path.splitext(source_path)
-        if ext in ('.so', '.dylib') or '.so.' in os.path.basename(source_path) or \
+        if verbatim:
+            pass
+        elif ext in ('.so', '.dylib') or '.so.' in os.path.basename(source_path) or \
             (not ext and is_executable(source_path)):
 
             # Scan Unix dependencies.
@@ -854,6 +858,12 @@ if __debug__:
         plugin_path = os.path.join(libs_dir, plugin_name)
         if os.path.isfile(plugin_path):
             whl.write_file('panda3d/' + plugin_name, plugin_path)
+
+    # Add the DLSS runtime, which the Vulkan display module loads on demand.
+    # It is signed, so it must not be modified.
+    for file in sorted(os.listdir(libs_dir)):
+        if file == 'nvngx_dlss.dll' or file.startswith('libnvidia-ngx-dlss.so.'):
+            whl.write_file('panda3d/' + file, os.path.join(libs_dir, file), verbatim=True)
 
     if platform.startswith('android'):
         deploy_stub_path = os.path.join(libs_dir, 'libdeploy-stubw.so')
