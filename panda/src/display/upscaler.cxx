@@ -701,6 +701,9 @@ make_buffers() {
     _out = new Texture("upscaler-output");
     _out->set_auto_texture_scale(ATS_none);
     _out->setup_2d_texture(_out_width, _out_height, Texture::T_half_float, Texture::F_rgba16);
+    // The back-end may not produce an image on the first frames, so make sure
+    // that the card doesn't show undefined contents in the meantime.
+    _out->set_clear_color(LColor(0, 0, 0, 1));
   }
 
   // The result is displayed on a card covering the original region.
