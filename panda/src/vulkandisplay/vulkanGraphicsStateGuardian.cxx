@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <numeric>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -7462,33 +7463,186 @@ precompile_shaders(const NodePath &scene) {
   save_pipeline_cache();
 }
 
+namespace {
+
+/**
+ * Returns true if the given pipeline cache blob holds no pipelines, that is,
+ * if it is no larger than its header (plus, on NVIDIA drivers, a 4-byte entry
+ * count of zero).
+ */
+bool
+pipeline_cache_is_empty(const std::string &data) {
+  if (data.size() < sizeof(VkPipelineCacheHeaderVersionOne)) {
+    return true;
+  }
+  const VkPipelineCacheHeaderVersionOne *hdr =
+    (const VkPipelineCacheHeaderVersionOne *)data.data();
+  size_t header_size = std::max((size_t)hdr->headerSize,
+                                sizeof(VkPipelineCacheHeaderVersionOne));
+  if (data.size() <= header_size) {
+    return true;
+  }
+  if (data.size() == header_size + 4) {
+    uint32_t count;
+    memcpy(&count, data.data() + header_size, 4);
+    return count == 0;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the blob starts with a valid pipeline cache header for the
+ * given device.
+ */
+bool
+pipeline_cache_matches(const std::string &data,
+                       const VkPhysicalDeviceProperties &props) {
+  if (data.size() < sizeof(VkPipelineCacheHeaderVersionOne)) {
+    return false;
+  }
+  const VkPipelineCacheHeaderVersionOne *hdr =
+    (const VkPipelineCacheHeaderVersionOne *)data.data();
+  return hdr->headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+         hdr->vendorID == props.vendorID &&
+         hdr->deviceID == props.deviceID &&
+         memcmp(hdr->pipelineCacheUUID, props.pipelineCacheUUID,
+                VK_UUID_SIZE) == 0;
+}
+
+/**
+ * Retrieves the serialized contents of the given pipeline cache.
+ */
+bool
+get_pipeline_cache_data(VkDevice device, VkPipelineCache cache,
+                        std::string &data) {
+  size_t size = 0;
+  if (vkGetPipelineCacheData(device, cache, &size, nullptr) != VK_SUCCESS) {
+    return false;
+  }
+  data.assign(size, '\0');
+  if (size > 0 &&
+      vkGetPipelineCacheData(device, cache, &size, &data[0]) != VK_SUCCESS) {
+    return false;
+  }
+  data.resize(size);
+  return true;
+}
+
+/**
+ * Merges the given pipeline cache blob with the in-memory pipeline cache, and
+ * stores the result in merged.  The in-memory cache is left unchanged.
+ */
+bool
+merge_pipeline_caches(VkDevice device, VkPipelineCache cache,
+                      const std::string &blob, std::string &merged) {
+  VkPipelineCacheCreateInfo cache_info;
+  cache_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+  cache_info.pNext = nullptr;
+  cache_info.flags = 0;
+  cache_info.initialDataSize = blob.size();
+  cache_info.pInitialData = blob.data();
+
+  VkPipelineCache caches[2] = { VK_NULL_HANDLE, cache };
+  if (vkCreatePipelineCache(device, &cache_info, nullptr, &caches[0]) !=
+      VK_SUCCESS) {
+    return false;
+  }
+
+  cache_info.initialDataSize = 0;
+  cache_info.pInitialData = nullptr;
+  VkPipelineCache combined = VK_NULL_HANDLE;
+  bool ok = false;
+  if (vkCreatePipelineCache(device, &cache_info, nullptr, &combined) ==
+      VK_SUCCESS) {
+    if (vkMergePipelineCaches(device, combined, 2, caches) == VK_SUCCESS) {
+      ok = get_pipeline_cache_data(device, combined, merged) &&
+           !pipeline_cache_is_empty(merged);
+    }
+    vkDestroyPipelineCache(device, combined, nullptr);
+  }
+  vkDestroyPipelineCache(device, caches[0], nullptr);
+  return ok;
+}
+
+}
+
 /**
  * Writes the contents of the pipeline cache to disk, so that the next run can
- * skip pipeline compilation.  Called before the cache is destroyed.
+ * skip pipeline compilation.  Called after precompile_shaders(), and when the
+ * GSG is closed or the process exits.
+ *
+ * The cache file on disk may have been written by another process, or by an
+ * earlier save in this one, so the two are merged first.  An in-memory cache
+ * that is empty (no data beyond its header) never replaces a file that holds
+ * pipelines.  The result is written to a temporary file in the same
+ * directory, which is then renamed over the cache file, so that a crash
+ * cannot leave a truncated file.
  */
 void VulkanGraphicsStateGuardian::
 save_pipeline_cache() {
   if (_pipeline_cache == VK_NULL_HANDLE || _pipeline_cache_filename.empty()) {
     return;
   }
-  size_t size = 0;
-  if (vkGetPipelineCacheData(_device, _pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0) {
-    return;
-  }
-  if (size == _pipeline_cache_loaded_size) {
-    // Most likely nothing new was compiled; don't rewrite the file.
-    return;
-  }
-  std::string data(size, '\0');
-  if (vkGetPipelineCacheData(_device, _pipeline_cache, &size, &data[0]) != VK_SUCCESS) {
-    return;
-  }
-  data.resize(size);
 
-  // Write to a temporary file first, so that other processes never see a
-  // partially written file.
-  Filename tmp = Filename::binary_filename(_pipeline_cache_filename.get_fullpath() + ".tmp");
+  VulkanGraphicsPipe *pipe;
+  DCAST_INTO_V(pipe, get_pipe());
+
+  // Read the cache file as it is now.
+  std::string disk;
+  {
+    std::ifstream in;
+    if (_pipeline_cache_filename.open_read(in)) {
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      disk = ss.str();
+    }
+  }
+  if (!disk.empty() &&
+      !pipeline_cache_matches(disk, pipe->_gpu_properties)) {
+    disk.clear();
+  }
+
+  // Get the contents of the in-memory cache.
+  std::string memory;
+  if (!get_pipeline_cache_data(_device, _pipeline_cache, memory)) {
+    return;
+  }
+
+  bool memory_empty = pipeline_cache_is_empty(memory);
+  if (memory_empty && (disk.empty() || pipeline_cache_is_empty(disk))) {
+    // Nothing worth saving.
+    return;
+  }
+
+  std::string data = memory;
+  if (!disk.empty() && !pipeline_cache_is_empty(disk)) {
+    // Merge the file with the in-memory cache, so that neither loses
+    // pipelines that only the other one has.  If the merge fails, the file
+    // is left as it is.
+    std::string merged;
+    if (merge_pipeline_caches(_device, _pipeline_cache, disk, merged)) {
+      if (memory_empty && merged.size() < disk.size()) {
+        // The driver reported an empty in-memory cache.  Don't let a merge
+        // that lost data replace the file.
+        return;
+      }
+      data = merged;
+    } else {
+      // Keep the file as it is rather than risk losing its pipelines.
+      return;
+    }
+  }
+  if (data == disk) {
+    // The file already has these contents.
+    return;
+  }
+
+  // Write to a temporary file in the same directory first.
   Filename(_pipeline_cache_filename).make_dir();
+  Filename dir(_pipeline_cache_filename.get_dirname());
+  Filename tmp = Filename::temporary(dir.empty() ? Filename(".") : dir,
+                                     "vkpc");
+  tmp.set_binary();
   std::ofstream out;
   if (!tmp.open_write(out, true)) {
     vulkandisplay_cat.warning()
@@ -7496,15 +7650,37 @@ save_pipeline_cache() {
     return;
   }
   out.write(data.data(), data.size());
+  out.flush();
+  bool written = out.good();
   out.close();
-  if (!tmp.rename_to(_pipeline_cache_filename)) {
+  written = written && ((std::streamoff)tmp.get_file_size() ==
+                        (std::streamoff)data.size());
+
+  // Rename the temporary file over the cache file, replacing it in one step.
+  bool replaced = false;
+  if (written) {
+    std::error_code ec;
+#ifdef _WIN32
+    std::filesystem::path tmp_path(tmp.to_os_specific_w());
+    std::filesystem::path
+      dst_path(_pipeline_cache_filename.to_os_specific_w());
+#else
+    std::filesystem::path tmp_path(tmp.to_os_specific());
+    std::filesystem::path dst_path(_pipeline_cache_filename.to_os_specific());
+#endif
+    std::filesystem::rename(tmp_path, dst_path, ec);
+    replaced = !ec;
+  }
+  if (!replaced) {
     tmp.unlink();
+    vulkandisplay_cat.warning()
+      << "Could not replace Vulkan pipeline cache " << _pipeline_cache_filename
+      << "\n";
     return;
   }
-  _pipeline_cache_loaded_size = size;
   if (vulkandisplay_cat.is_debug()) {
     vulkandisplay_cat.debug()
-      << "Saved " << size << " bytes of pipeline cache to "
+      << "Saved " << data.size() << " bytes of pipeline cache to "
       << _pipeline_cache_filename << "\n";
   }
 }
