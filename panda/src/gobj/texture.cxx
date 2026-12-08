@@ -7120,6 +7120,16 @@ do_setup_texture(CData *cdata, Texture::TextureType texture_type,
     do_clear_simple_ram_image(cdata);
   }
 
+  // If the dimensions change, the texture image needs to be recreated, even
+  // if there was no RAM image.
+  if (cdata->_texture_type != texture_type ||
+      cdata->_x_size != x_size ||
+      cdata->_y_size != y_size ||
+      cdata->_z_size != z_size ||
+      cdata->_num_views != 1) {
+    cdata->inc_image_modified();
+  }
+
   cdata->_texture_type = texture_type;
   cdata->_x_size = x_size;
   cdata->_y_size = y_size;
