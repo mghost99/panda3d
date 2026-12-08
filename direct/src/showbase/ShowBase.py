@@ -110,6 +110,7 @@ from panda3d.core import (
     Transform2SG,
     TransformState,
     TrueClock,
+    Upscaler,
     VBase4,
     VirtualFileSystem,
     WindowProperties,
@@ -292,6 +293,9 @@ class ShowBase(DirectObject.DirectObject):
 
         #: This is the main, or only window; see `winList` for a list of *all* windows.
         self.win: GraphicsOutput | None = None
+        #: The upscaler of the main window's 3-D scene, as selected by the
+        #: ``upscaler`` configuration variable, or None.
+        self.upscaler: Upscaler | None = None
         self.frameRateMeter: FrameRateMeter | None = None
         self.sceneGraphAnalyzerMeter: SceneGraphAnalyzerMeter | None = None
         #: A list of all windows opened via `openWindow()`.
@@ -1197,7 +1201,24 @@ class ShowBase(DirectObject.DirectObject):
             self.setFrameRateMeter(flag.value)
             flag = ConfigVariableBool('show-scene-graph-analyzer-meter', False)
             self.setSceneGraphAnalyzerMeter(flag.value)
+            self.__setupUpscaler()
         return success
+
+    def __setupUpscaler(self) -> None:
+        """
+        Renders the 3-D scene of the main window through the upscaler named
+        by the ``upscaler`` configuration variable, if it is not "none".  With
+        "auto", the best upscaler that the graphics card supports is used, if
+        any.
+        """
+        self.upscaler = None
+        name = ConfigVariableString('upscaler', 'none').value
+        if name == 'none' or self.win is None or self.win.gsg is None:
+            return
+        quality = Upscaler.parseQuality(ConfigVariableString('upscaler-quality', 'quality').value)
+        upscaler = Upscaler.make(name, quality, self.win.gsg)
+        if upscaler is not None and self.win.setUpscaler(upscaler):
+            self.upscaler = upscaler
 
     def setSleep(self, amount: float) -> None:
         """
