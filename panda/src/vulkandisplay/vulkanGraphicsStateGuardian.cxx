@@ -1027,6 +1027,18 @@ reset() {
     _supported_shader_caps |= Shader::C_storage_buffer;
   }
 
+  // Every Vulkan implementation runs vertex and fragment shaders; report the
+  // shader model matching the optional stages, as code written for the
+  // OpenGL renderer uses it to decide whether to use its shaders.
+  if (features.tessellationShader) {
+    _shader_model = SM_50;
+  } else if (features.geometryShader) {
+    _shader_model = SM_40;
+  } else {
+    _shader_model = SM_30;
+  }
+  _auto_detect_shader_model = _shader_model;
+
   _max_color_targets = limits.maxColorAttachments;
   _supports_dual_source_blending = (features.dualSrcBlend != VK_FALSE);
 
