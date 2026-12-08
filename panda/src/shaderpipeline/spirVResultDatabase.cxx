@@ -15,6 +15,9 @@
 
 #include "GLSL.std.450.h"
 
+// windows.h defines this, which clashes with ShaderType::VOID.
+#undef VOID
+
 /**
  * Returns true if this type contains anything decorated with BuiltIn.
  */
