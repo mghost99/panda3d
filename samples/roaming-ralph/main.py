@@ -15,13 +15,30 @@ from panda3d.core import CollisionHandlerQueue, CollisionRay
 from panda3d.core import CollisionHandlerPusher, CollisionSphere
 from panda3d.core import Filename, AmbientLight, DirectionalLight
 from panda3d.core import PandaNode, NodePath, Camera, TextNode
-from panda3d.core import CollideMask
+from panda3d.core import CollideMask, Shader, Upscaler, RayTracingScene
+from panda3d.core import ClockObject, loadPrcFileData
 from direct.gui.OnscreenText import OnscreenText
 from direct.actor.Actor import Actor
 import random
 import sys
 import os
 import math
+
+# Upscale the scene with the best upscaler that the graphics card supports,
+# such as DLSS on an NVIDIA RTX card, and enable hardware ray tracing if the
+# renderer and the graphics card support it.  On other systems, the sample
+# runs without them.
+loadPrcFileData("", "upscaler auto")
+loadPrcFileData("", "vulkan-ray-tracing auto")
+
+# The quality modes that the [2] key cycles through.
+QUALITIES = [
+    ("Quality", Upscaler.Q_quality),
+    ("Balanced", Upscaler.Q_balanced),
+    ("Performance", Upscaler.Q_performance),
+    ("Ultra Performance", Upscaler.Q_ultra_performance),
+    ("Native", Upscaler.Q_native),
+]
 
 # Function to put instructions on the screen.
 def addInstructions(pos, msg):
@@ -61,6 +78,10 @@ class RoamingRalphDemo(ShowBase):
         self.inst5 = addInstructions(0.30, "[Down Arrow]: Walk Ralph Backward")
         self.inst6 = addInstructions(0.36, "[A]: Rotate Camera Left")
         self.inst7 = addInstructions(0.42, "[S]: Rotate Camera Right")
+        self.inst8 = addInstructions(0.48, "")
+        self.inst9 = addInstructions(0.54, "")
+        self.inst10 = addInstructions(0.60, "")
+        self.inst11 = addInstructions(0.66, "")
 
         # Set up the environment
         #
@@ -187,6 +208,129 @@ class RoamingRalphDemo(ShowBase):
         directionalLight.setSpecularColor((1, 1, 1, 1))
         render.setLight(render.attachNewNode(ambientLight))
         render.setLight(render.attachNewNode(directionalLight))
+
+        # The renderer may support upscaling and ray tracing.  We check what
+        # is available, so that we can disable the corresponding keys if it
+        # isn't.  ShowBase has already set up the upscaler selected by the
+        # "upscaler auto" setting above, if there is one.
+        gsg = self.win.getGsg()
+        self.upscalerName = gsg.getPreferredUpscaler()
+        self.upscalerAvailable = self.upscalerName != "none"
+        self.upscalerQuality = 0
+        if self.upscaler is not None:
+            # Ralph moves relative to the camera, so the upscaler needs to
+            # know his motion in addition to that of the camera.
+            self.upscaler.trackMotion(self.ralph)
+
+        self.rtScene = None
+        self.rtEnabled = False
+        self.rtAvailable = gsg.getSupportsRayTracing()
+        if self.rtAvailable:
+            # Every GeomNode under a node marked with setRayTraced() is added
+            # to the acceleration structures of the RayTracingScene, which can
+            # then be passed to a shader.  The shader traces a ray from each
+            # point of the terrain toward the sun to find out whether it is in
+            # shadow.  Ralph is included as well, so that he casts a shadow;
+            # since he is animated, the acceleration structure of his mesh is
+            # refitted whenever his vertices move.
+            self.environ.setRayTraced()
+            self.ralph.setRayTraced()
+            self.rtShader = Shader.load(Shader.SL_GLSL,
+                                        vertex="shaders/rt-shadow.vert",
+                                        fragment="shaders/rt-shadow.frag")
+            sunDirection = -directionalLight.getDirection()
+            sunDirection.normalize()
+            self.environ.setShaderInput("sunDirection", sunDirection)
+            self.environ.setShaderInput("sunColor", directionalLight.getColor().xyz)
+            self.environ.setShaderInput("ambientColor", ambientLight.getColor().xyz)
+
+            # Gathering the geometry of the scene takes a moment, so do it
+            # now rather than when the ray tracing is first switched on.
+            self.rtScene = RayTracingScene(render)
+            self.rtScene.applyShaderInputs(self.environ)
+            self.rtEnabled = True
+            self.environ.setShader(self.rtShader)
+
+        self.frameRateCap = False
+
+        # Compile the shaders and upload the textures and geometry that are
+        # needed to render the scene now, rather than during the first frame.
+        # With model-cache-dir set, compiled shaders are also kept on disk.
+        gsg.precompileShaders(render)
+
+        self.accept("1", self.toggleUpscaler)
+        self.accept("2", self.cycleUpscalerQuality)
+        self.accept("3", self.toggleRayTracing)
+        self.accept("4", self.toggleFrameRateCap)
+        self.updateFeatureText()
+
+    # Enables or disables upscaling the 3-D scene.
+    def toggleUpscaler(self):
+        if not self.upscalerAvailable:
+            return
+
+        if self.upscaler is None:
+            quality = QUALITIES[self.upscalerQuality][1]
+            upscaler = Upscaler.make(self.upscalerName, quality, self.win.getGsg())
+            if upscaler is None or not self.win.setUpscaler(upscaler):
+                print("Failed to enable upscaling; disabling it.")
+                self.upscalerAvailable = False
+            else:
+                upscaler.trackMotion(self.ralph)
+                self.upscaler = upscaler
+        else:
+            self.win.clearUpscaler()
+            self.upscaler = None
+        self.updateFeatureText()
+
+    # Switches to the next quality mode.
+    def cycleUpscalerQuality(self):
+        if not self.upscalerAvailable:
+            return
+
+        self.upscalerQuality = (self.upscalerQuality + 1) % len(QUALITIES)
+        if self.upscaler is not None:
+            self.upscaler.setQuality(QUALITIES[self.upscalerQuality][1])
+        self.updateFeatureText()
+
+    # Enables or disables the ray traced shadows on the terrain.
+    def toggleRayTracing(self):
+        if not self.rtAvailable:
+            return
+
+        self.rtEnabled = not self.rtEnabled
+        if self.rtEnabled:
+            self.environ.setShader(self.rtShader)
+        else:
+            self.environ.clearShader()
+        self.updateFeatureText()
+
+    # Limits the frame rate to 60 frames per second.
+    def toggleFrameRateCap(self):
+        self.frameRateCap = not self.frameRateCap
+        clock = ClockObject.getGlobalClock()
+        if self.frameRateCap:
+            clock.setMode(ClockObject.MLimited)
+            clock.setFrameRate(60)
+        else:
+            clock.setMode(ClockObject.MNormal)
+        self.updateFeatureText()
+
+    # Shows the state of the optional features in the instructions.
+    def updateFeatureText(self):
+        quality = QUALITIES[self.upscalerQuality][0]
+        if not self.upscalerAvailable:
+            self.inst8.text = "[1]: Upscaling (not available)"
+            self.inst9.text = "[2]: Upscaling Quality (not available)"
+        else:
+            name = self.upscalerName.upper()
+            self.inst8.text = "[1]: Upscaling (%s): %s" % (name, "On" if self.upscaler else "Off")
+            self.inst9.text = "[2]: Upscaling Quality: %s" % (quality)
+        if not self.rtAvailable:
+            self.inst10.text = "[3]: Ray Traced Shadows (not available)"
+        else:
+            self.inst10.text = "[3]: Ray Traced Shadows: %s" % ("On" if self.rtEnabled else "Off")
+        self.inst11.text = "[4]: Frame Rate Cap (60 fps): %s" % ("On" if self.frameRateCap else "Off")
 
     # Records the state of the arrow keys
     def setKey(self, key, value):
