@@ -178,11 +178,11 @@ dispatch_compute(const LVecBase3i &work_groups, const ShaderAttrib *sattr, Graph
  */
 template<class Callable>
 INLINE auto GraphicsEngine::
-run_on_draw_thread(Callable &&callable) -> decltype(callable()) {
+run_on_draw_thread(Callable &&callable) -> decltype(callable((Thread *)nullptr)) {
   ReMutexHolder holder(_lock);
   std::string draw_name = _threading_model.get_draw_name();
   if (draw_name.empty()) {
-    return std::move(callable)();
+    return std::move(callable)(Thread::get_current_thread());
   } else {
     WindowRenderer *wr = get_window_renderer(draw_name, 0);
     RenderThread *thread = (RenderThread *)wr;
@@ -195,17 +195,18 @@ run_on_draw_thread(Callable &&callable) -> decltype(callable()) {
  */
 template<class Callable>
 INLINE auto GraphicsEngine::RenderThread::
-run_on_thread(Callable &&callable) -> decltype(callable()) {
-  using ReturnType = decltype(callable());
+run_on_thread(Callable &&callable) -> decltype(callable((Thread *)nullptr)) {
+  using ReturnType = decltype(callable(this));
+
   if constexpr (std::is_void<ReturnType>::value) {
     run_on_thread([] (RenderThread *data) {
-      std::move(*(Callable *)data->_callback_data)();
+      std::move(*(Callable *)data->_callback_data)(data);
     }, &callable, nullptr);
   } else {
     alignas(ReturnType) unsigned char storage[sizeof(ReturnType)];
 
     run_on_thread([] (RenderThread *data) {
-      new (data->_return_data) ReturnType(std::move(*(Callable *)data->_callback_data)());
+      new (data->_return_data) ReturnType(std::move(*(Callable *)data->_callback_data)(data));
     }, &callable, storage);
 
     return *std::launder(reinterpret_cast<ReturnType *>(storage));

@@ -145,7 +145,7 @@ public:
 
 #ifndef CPPPARSER
   template<class Callable>
-  INLINE auto run_on_draw_thread(Callable &&callable) -> decltype(callable());
+  INLINE auto run_on_draw_thread(Callable &&callable) -> decltype(callable((Thread *)nullptr));
 #endif
 
 public:
@@ -321,7 +321,7 @@ private:
 
 #ifndef CPPPARSER
     template<class Callable>
-    INLINE auto run_on_thread(Callable &&callable) -> decltype(callable());
+    INLINE auto run_on_thread(Callable &&callable) -> decltype(callable((Thread *)nullptr));
 #endif
 
     GraphicsEngine *_engine;

@@ -309,10 +309,14 @@ choose_pixel_format(const FrameBufferProperties &properties,
  * be bound without a window.
  */
 bool CocoaGLGraphicsStateGuardian::
-make_current() {
-  lock_context();
+make_current() const {
+  if (_context == nil) {
+    return false;
+  }
+  CGLContextObj cgl_context = (CGLContextObj)[_context CGLContextObj];
+  CGLLockContext(cgl_context);
   [_context makeCurrentContext];
-  unlock_context();
+  CGLUnlockContext(cgl_context);
   return true;
 }
 

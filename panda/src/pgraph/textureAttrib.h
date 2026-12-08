@@ -193,7 +193,7 @@ public:
     register_type(_type_handle, "TextureAttrib",
                   RenderAttrib::get_class_type());
     static StaticObject<TextureAttrib> default_attrib;
-    _attrib_slot = register_slot(_type_handle, 30, default_attrib);
+    _attrib_slot = register_slot(_type_handle, 50, default_attrib);
   }
   virtual TypeHandle get_type() const {
     return get_class_type();

@@ -90,7 +90,7 @@ public:
     register_type(_type_handle, "TransparencyAttrib",
                   RenderAttrib::get_class_type());
     static StaticObject<TransparencyAttrib> default_attrib;
-    _attrib_slot = register_slot(_type_handle, 100, default_attrib);
+    _attrib_slot = register_slot(_type_handle, 30, default_attrib);
   }
   virtual TypeHandle get_type() const {
     return get_class_type();

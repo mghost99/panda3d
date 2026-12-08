@@ -169,7 +169,7 @@ public:
     register_type(_type_handle, "LightAttrib",
                   RenderAttrib::get_class_type());
     static StaticObject<LightAttrib> default_attrib;
-    _attrib_slot = register_slot(_type_handle, 20, default_attrib);
+    _attrib_slot = register_slot(_type_handle, 40, default_attrib);
   }
   virtual TypeHandle get_type() const {
     return get_class_type();

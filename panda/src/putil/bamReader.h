@@ -137,6 +137,7 @@ PUBLISHED:
 #else
   BLOCKING TypedWritable *read_object();
   BLOCKING bool read_object(TypedWritable *&ptr, ReferenceCount *&ref_ptr);
+  BLOCKING bool skip_object();
 #endif
 
   INLINE bool is_eof() const;

@@ -118,14 +118,14 @@ PUBLISHED:
   const ShaderInput &get_shader_input(std::string_view id) const;
 
   NodePath get_shader_input_nodepath(const InternalName *id) const;
-  LVecBase4 get_shader_input_vector(InternalName *id) const;
+  LVecBase4 get_shader_input_vector(const InternalName *id) const;
   Texture *get_shader_input_texture(const InternalName *id, SamplerState *sampler=nullptr) const;
+  Texture *get_shader_input_texture_image(const InternalName *id, ShaderType::Access &access, int &z, int &n) const;
   const Shader::ShaderPtrData *get_shader_input_ptr(const InternalName *id) const;
   bool get_shader_input_ptr(const InternalName *id, Shader::ShaderPtrData &data) const;
-  const LMatrix4 &get_shader_input_matrix(const InternalName *id, LMatrix4 &matrix) const;
+  const LMatrix4f &get_shader_input_matrix(const InternalName *id, LMatrix4f &matrix) const;
+  const LMatrix4d &get_shader_input_matrix(const InternalName *id, LMatrix4d &matrix) const;
   ShaderBuffer *get_shader_input_buffer(const InternalName *id) const;
-
-  static void register_with_read_factory();
 
 PUBLISHED:
   MAKE_PROPERTY(shader, get_shader);
@@ -171,6 +171,15 @@ PUBLISHED:
     return get_class_slot();
   }
   MAKE_PROPERTY(class_slot, get_class_slot);
+
+public:
+  static void register_with_read_factory();
+  virtual void write_datagram(BamWriter *manager, Datagram &dg);
+  virtual int complete_pointers(TypedWritable **plist, BamReader *manager);
+
+protected:
+  static TypedWritable *make_from_bam(const FactoryParams &params);
+  void fillin(DatagramIterator &scan, BamReader *manager);
 
 public:
   static TypeHandle get_class_type() {

@@ -1142,8 +1142,14 @@ flip_frame() {
  */
 bool GraphicsEngine::
 extract_texture_data(Texture *tex, GraphicsStateGuardian *gsg) {
-  return run_on_draw_thread([=] () {
-    return gsg->extract_texture_data(tex);
+  return run_on_draw_thread([=] (Thread *current_thread) {
+    if (!gsg->begin_frame(current_thread)) {
+      return false;
+    }
+
+    bool result = gsg->extract_texture_data(tex);
+    gsg->end_frame(current_thread);
+    return result;
   });
 }
 
@@ -1160,7 +1166,7 @@ extract_texture_data(Texture *tex, GraphicsStateGuardian *gsg) {
 vector_uchar GraphicsEngine::
 extract_shader_buffer_data(ShaderBuffer *buffer, GraphicsStateGuardian *gsg,
                            size_t start, size_t size) {
-  return run_on_draw_thread([=] () {
+  return run_on_draw_thread([=] (Thread *current_thread) {
     vector_uchar data;
     if (!gsg->extract_shader_buffer_data(buffer, data, start, size)) {
       data.clear();
@@ -1186,7 +1192,7 @@ update_shader_buffer_data(ShaderBuffer *buffer, GraphicsStateGuardian *gsg,
 
   const unsigned char *data_ptr = data.data();
   const size_t data_size = data.size();
-  return run_on_draw_thread([=] () {
+  return run_on_draw_thread([=] (Thread *current_thread) {
     return gsg->update_shader_buffer_data(buffer, offset, data_size, data_ptr);
   });
 }
@@ -1213,12 +1219,18 @@ dispatch_compute(const LVecBase3i &work_groups, const RenderState *state, Graphi
   nassertv(shader != nullptr);
   nassertv(gsg != nullptr);
 
-  run_on_draw_thread([=] () {
+  run_on_draw_thread([=] (Thread *current_thread) {
     gsg->make_current();
+    if (!gsg->begin_frame(current_thread)) {
+      display_cat.error()
+        << "Failed to begin frame for compute shader dispatch.\n";
+      return;
+    }
     gsg->push_group_marker(std::string("Compute ") + shader->get_filename(Shader::ST_compute).get_basename());
     gsg->set_state_and_transform(state, TransformState::make_identity());
     gsg->dispatch_compute(work_groups[0], work_groups[1], work_groups[2]);
     gsg->pop_group_marker();
+    gsg->end_frame(current_thread);
   });
 }
 
@@ -1366,8 +1378,6 @@ cull_and_draw_together(GraphicsEngine::Windows wlist,
       }
 
       if (win->begin_frame(GraphicsOutput::FM_render, current_thread)) {
-        win->copy_async_screenshot();
-
         if (win->is_any_clear_active()) {
           GraphicsStateGuardian *gsg = win->get_gsg();
           PStatGPUTimer timer(gsg, win->get_clear_window_pcollector(), current_thread);
@@ -1670,8 +1680,6 @@ draw_bins(const GraphicsEngine::Windows &wlist, Thread *current_thread) {
         {
           PStatGPUTimer timer(gsg, win->get_draw_window_pcollector(), current_thread);
 
-          win->copy_async_screenshot();
-
           if (win->is_any_clear_active()) {
             PStatGPUTimer timer(gsg, win->get_clear_window_pcollector(), current_thread);
             win->get_gsg()->push_group_marker("Clear");
@@ -1699,7 +1707,7 @@ draw_bins(const GraphicsEngine::Windows &wlist, Thread *current_thread) {
               display_cat.spam()
                 << "Flipping window " << win->get_name() << "\n";
             }
-            PStatGPUTimer timer(gsg, _flip_pcollector, current_thread);
+            PStatTimer timer(_flip_pcollector, current_thread);
             win->begin_flip();
             win->end_flip();
           }

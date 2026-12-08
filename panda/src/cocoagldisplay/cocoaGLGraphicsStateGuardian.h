@@ -39,7 +39,7 @@ public:
 
   virtual ~CocoaGLGraphicsStateGuardian();
 
-  virtual bool make_current();
+  virtual bool make_current() const;
 
   INLINE void lock_context();
   INLINE void unlock_context();
