@@ -20,6 +20,7 @@
 #include "textureAttrib.h"
 #include "colorAttrib.h"
 #include "colorScaleAttrib.h"
+#include "transparencyAttrib.h"
 #include "texturePeeker.h"
 #include "pnmImage.h"
 #include "loaderOptions.h"
@@ -267,6 +268,14 @@ update(Thread *current_thread) {
       const ColorScaleAttrib *csa = nullptr;
       if (st->get_attrib(csa)) {
         color.componentwise_mult(csa->get_scale());
+      }
+      if (!vertex_color && color[3] <= 0.0f) {
+        // Geometry with a fully transparent flat color, such as invisible
+        // walls, is not visible, so it should not occlude rays either.
+        const TransparencyAttrib *tra = nullptr;
+        if (st->get_attrib(tra) && tra->get_mode() != TransparencyAttrib::M_none) {
+          continue;
+        }
       }
 
       const Geom *geom = gn->get_geom(gi);
