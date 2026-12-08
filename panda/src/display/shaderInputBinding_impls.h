@@ -272,6 +272,25 @@ protected:
 };
 
 /**
+ * Binds an acceleration structure parameter (GL_EXT_ray_query) to a shader
+ * input holding the back-end's acceleration structure object, passed as a
+ * ParamTypedRefCount (eg. set_shader_input("u_tlas", ParamTypedRefCount(as))).
+ */
+class EXPCL_PANDA_DISPLAY ShaderAccelerationStructureBinding : public ShaderInputBinding {
+public:
+  INLINE ShaderAccelerationStructureBinding(CPT(InternalName) input) : _input(std::move(input)) {}
+
+  virtual int get_state_dep() const override;
+
+  virtual ResourceId get_resource_id(int index) const override;
+  virtual PT(TypedReferenceCount) fetch_acceleration_structure(const State &state,
+                                                               ResourceId resource_id) const override;
+
+protected:
+  CPT(InternalName) const _input;
+};
+
+/**
  * This binds a parameter to a generic numeric data shader input.
  */
 class EXPCL_PANDA_DISPLAY ShaderDataBinding : public ShaderInputBinding {

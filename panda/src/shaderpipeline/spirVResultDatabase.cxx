@@ -408,6 +408,19 @@ parse_instruction(spv::Op opcode, const uint32_t *args, uint32_t nargs, uint32_t
     record_type(args[0], ShaderType::SAMPLER);
     break;
 
+  case spv::OpTypeAccelerationStructureKHR:
+    // Ray tracing (GL_EXT_ray_query): bound to a back-end object.
+    record_type(args[0], ShaderType::ACCELERATION_STRUCTURE);
+    break;
+
+  case spv::OpTypeRayQueryKHR:
+    // The opaque state of a ray query (a function-local variable); there is
+    // nothing for Panda to bind or lay out.  Recorded as an (opaque) void
+    // type so its variables are still valid definitions.
+    modify_definition(args[0])._dtype = DT_type;
+    modify_definition(args[0])._type = ShaderType::VOID;
+    break;
+
   case spv::OpTypeSampledImage:
     if (const ShaderType::Image *image = _defs[args[1]]._type->as_image()) {
       bool shadow = (_defs[args[1]]._flags & DF_depth_image) != 0;
@@ -977,6 +990,18 @@ parse_instruction(spv::Op opcode, const uint32_t *args, uint32_t nargs, uint32_t
     }
     break;
 
+  case spv::OpRayQueryInitializeKHR:
+  case spv::OpRayQueryTerminateKHR:
+  case spv::OpRayQueryGenerateIntersectionKHR:
+  case spv::OpRayQueryConfirmIntersectionKHR:
+    // The ray query variable (and, for Initialize, the acceleration
+    // structure's loaded value) are used.
+    mark_used(args[0]);
+    if (opcode == spv::OpRayQueryInitializeKHR && nargs > 1) {
+      mark_used(args[1]);
+    }
+    break;
+
   default:
     {
       bool has_result, has_type;
@@ -985,6 +1010,12 @@ parse_instruction(spv::Op opcode, const uint32_t *args, uint32_t nargs, uint32_t
         // Record the result type of this operation.
         Definition &def = modify_definition(args[1]);
         def._type_id = args[0];
+      }
+      // Ray query getters (and Proceed) read the query variable.
+      if (nargs > 2 && ((opcode >= spv::OpRayQueryProceedKHR && opcode <= spv::OpRayQueryGetIntersectionTypeKHR) ||
+                        (opcode >= spv::OpRayQueryGetRayTMinKHR && opcode <= spv::OpRayQueryGetIntersectionWorldToObjectKHR) ||
+                        opcode == spv::OpRayQueryGetIntersectionTriangleVertexPositionsKHR)) {
+        mark_used(args[2]);
       }
     }
     break;

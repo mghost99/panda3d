@@ -13,6 +13,7 @@
 
 #include "shaderInputBinding_impls.h"
 #include "graphicsStateGuardian.h"
+#include "paramValue.h"
 
 #include "clipPlaneAttrib.h"
 #include "colorAttrib.h"
@@ -320,6 +321,9 @@ make_shader_input(const ShaderType *type, CPT_InternalName name) {
   else if (const ShaderType::Image *image = type->as_image()) {
     Texture::TextureType desired_type = image->get_texture_type();
     return new ShaderTextureBinding(std::move(name), desired_type);
+  }
+  else if (type->as_acceleration_structure() != nullptr) {
+    return new ShaderAccelerationStructureBinding(std::move(name));
   }
   else if (const ShaderType::StorageBuffer *buffer = type->as_storage_buffer()) {
     size_t min_size = 0;
@@ -1921,6 +1925,39 @@ fetch_shader_buffer(const State &state, ResourceId resource_id) const {
   }
 #endif
   return buffer;
+}
+
+/**
+ * Acceleration structures change with the shader inputs (and every frame, as
+ * the back-end may rebuild one in place under the same object).
+ */
+int ShaderAccelerationStructureBinding::
+get_state_dep() const {
+  return Shader::D_shader_inputs | Shader::D_frame;
+}
+
+/**
+ * Returns an opaque resource identifier: the input's name.
+ */
+ShaderInputBinding::ResourceId ShaderAccelerationStructureBinding::
+get_resource_id(int index) const {
+  return (ResourceId)_input.p();
+}
+
+/**
+ * Fetches the back-end object of the acceleration structure input.
+ */
+PT(TypedReferenceCount) ShaderAccelerationStructureBinding::
+fetch_acceleration_structure(const State &state, ResourceId resource_id) const {
+  const InternalName *name = (const InternalName *)resource_id;
+  const ShaderInput &input = state.gsg->get_target_shader_attrib()->get_shader_input(name);
+  if (input.get_value_type() == ShaderInput::M_param) {
+    const ParamValueBase *param = input.get_param();
+    if (param != nullptr && param->is_of_type(ParamTypedRefCount::get_class_type())) {
+      return ((const ParamTypedRefCount *)param)->get_value();
+    }
+  }
+  return nullptr;
 }
 
 /**

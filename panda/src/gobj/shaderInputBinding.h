@@ -68,6 +68,10 @@ public:
                                           int &z, int &n) const;
   virtual PT(ShaderBuffer) fetch_shader_buffer(const State &state,
                                                ResourceId resource_id) const;
+  // The back-end object (eg. a VulkanAccelerationStructure) bound to an
+  // acceleration structure parameter.
+  virtual PT(TypedReferenceCount) fetch_acceleration_structure(const State &state,
+                                                               ResourceId resource_id) const;
 
   // All the binders are defined in display, we provide this mechanism so that
   // we don't get a dependency on display here.

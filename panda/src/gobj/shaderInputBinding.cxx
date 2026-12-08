@@ -104,6 +104,16 @@ fetch_shader_buffer(const State &state, ResourceId resource_id) const {
 }
 
 /**
+ * Fetches the back-end acceleration structure object associated with the
+ * given resource identifier, which was previously returned by
+ * get_resource_id.
+ */
+PT(TypedReferenceCount) ShaderInputBinding::
+fetch_acceleration_structure(const State &state, ResourceId resource_id) const {
+  return nullptr;
+}
+
+/**
  * Registers a factory function to create a binding.
  */
 void ShaderInputBinding::
