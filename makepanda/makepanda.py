@@ -5625,6 +5625,8 @@ if not PkgSkip("PIRATES"):
     PyTargetAdd('pirates.pyd', input='pirates_module.obj')
     PyTargetAdd('pirates.pyd', input='libp3seapatch_igate.obj')
     PyTargetAdd('pirates.pyd', input='libp3pirates.dll')
+    if not PkgSkip("DIRECT"):
+        PyTargetAdd('pirates.pyd', input='libp3direct.dll')
     PyTargetAdd('pirates.pyd', input=COMMON_PANDA_LIBS)
 
 #
