@@ -17,6 +17,7 @@ from panda3d.core import Filename, AmbientLight, DirectionalLight
 from panda3d.core import PandaNode, NodePath, Camera, TextNode
 from panda3d.core import CollideMask, Shader, Upscaler, RayTracingScene
 from panda3d.core import ClockObject, loadPrcFileData
+from panda3d.core import ConfigVariableString, LColor, LVector3
 from direct.gui.OnscreenText import OnscreenText
 from direct.actor.Actor import Actor
 import random
@@ -38,6 +39,22 @@ QUALITIES = [
     ("Performance", Upscaler.Q_performance),
     ("Ultra Performance", Upscaler.Q_ultra_performance),
     ("Native", Upscaler.Q_native),
+]
+
+# The times of day that the [T] key cycles through.  Each one gives the hour,
+# the direction of the sun as an angle around the vertical axis and an
+# elevation above the horizon, and the colors of the sunlight, the ambient
+# light and the sky.  Times in between are interpolated.  The time can also be
+# chosen at startup, with "ralph-time-of-day morning", "noon" or "sunset" (or
+# an hour between 8 and 18) in a .prc file.
+TIMES_OF_DAY = [
+    # name,     hour, azimuth, elevation, sun, ambient, sky
+    ("Morning",  8.0, 135.0, 20.0, (1.00, 0.86, 0.68), (0.28, 0.30, 0.38),
+     (0.66, 0.78, 0.90)),
+    ("Noon",    12.0,  45.0, 35.0, (1.00, 1.00, 1.00), (0.30, 0.30, 0.30),
+     (0.53, 0.80, 0.92)),
+    ("Sunset",  18.0, -45.0, 12.0, (1.10, 0.66, 0.36), (0.42, 0.32, 0.42),
+     (0.96, 0.60, 0.42)),
 ]
 
 # Function to put instructions on the screen.
@@ -82,6 +99,7 @@ class RoamingRalphDemo(ShowBase):
         self.inst9 = addInstructions(0.54, "")
         self.inst10 = addInstructions(0.60, "")
         self.inst11 = addInstructions(0.66, "")
+        self.inst12 = addInstructions(0.72, "")
 
         # Set up the environment
         #
@@ -199,15 +217,17 @@ class RoamingRalphDemo(ShowBase):
         # collisions occuring
         #self.cTrav.showCollisions(render)
 
-        # Create some lighting
-        ambientLight = AmbientLight("ambientLight")
-        ambientLight.setColor((.3, .3, .3, 1))
-        directionalLight = DirectionalLight("directionalLight")
-        directionalLight.setDirection((-5, -5, -5))
-        directionalLight.setColor((1, 1, 1, 1))
-        directionalLight.setSpecularColor((1, 1, 1, 1))
-        render.setLight(render.attachNewNode(ambientLight))
-        render.setLight(render.attachNewNode(directionalLight))
+        # Create some lighting.  The time of day sets the colors and the
+        # direction of the lights below.
+        self.ambientLight = AmbientLight("ambientLight")
+        self.directionalLight = DirectionalLight("directionalLight")
+        render.setLight(render.attachNewNode(self.ambientLight))
+        render.setLight(render.attachNewNode(self.directionalLight))
+
+        # The Vulkan renderer has no fixed-function lighting, so ask for
+        # generated shaders to have the lights take effect there.
+        if self.pipe.getInterfaceName() == "Vulkan":
+            render.setShaderAuto()
 
         # The renderer may support upscaling and ray tracing.  We check what
         # is available, so that we can disable the corresponding keys if it
@@ -238,10 +258,6 @@ class RoamingRalphDemo(ShowBase):
             self.rtShader = Shader.load(Shader.SL_GLSL,
                                         vertex="shaders/rt-shadow.vert",
                                         fragment="shaders/rt-shadow.frag")
-            sunDirection = -directionalLight.getDirection()
-            sunDirection.normalize()
-            self.environ.setShaderInput("sunDirection", sunDirection)
-            self.environ.setShaderInput("shadowColor", (0.5, 0.52, 0.6))
 
             # Gathering the geometry of the scene takes a moment, so do it
             # now rather than when the ray tracing is first switched on.
@@ -252,6 +268,11 @@ class RoamingRalphDemo(ShowBase):
 
         self.frameRateCap = False
 
+        # Light the scene for the chosen time of day.
+        self.hour = self.parseTimeOfDay(
+            ConfigVariableString("ralph-time-of-day", "noon").value)
+        self.setTimeOfDay(self.hour)
+
         # Compile the shaders and upload the textures and geometry that are
         # needed to render the scene now, rather than during the first frame.
         # With model-cache-dir set, compiled shaders are also kept on disk.
@@ -261,7 +282,78 @@ class RoamingRalphDemo(ShowBase):
         self.accept("2", self.cycleUpscalerQuality)
         self.accept("3", self.toggleRayTracing)
         self.accept("4", self.toggleFrameRateCap)
+        self.accept("t", self.cycleTimeOfDay)
+        self.accept("[", self.stepTimeOfDay, [-0.5])
+        self.accept("]", self.stepTimeOfDay, [0.5])
+        self.accept("[-repeat", self.stepTimeOfDay, [-0.5])
+        self.accept("]-repeat", self.stepTimeOfDay, [0.5])
         self.updateFeatureText()
+
+    # Reads a time of day from the name of one of the TIMES_OF_DAY, or an hour.
+    def parseTimeOfDay(self, value):
+        for name, hour, *rest in TIMES_OF_DAY:
+            if value.strip().lower() == name.lower():
+                return hour
+        try:
+            hour = float(value)
+        except ValueError:
+            print("Unknown time of day '%s'; using noon." % (value))
+            return 12.0
+        return min(max(hour, TIMES_OF_DAY[0][1]), TIMES_OF_DAY[-1][1])
+
+    # Moves the sun, and changes the colors of the lights and the sky, to
+    # those of the given hour.  The hours in between the entries of
+    # TIMES_OF_DAY are blended from the two nearest ones.
+    def setTimeOfDay(self, hour):
+        self.hour = hour
+        for i in range(len(TIMES_OF_DAY) - 1):
+            if hour <= TIMES_OF_DAY[i + 1][1]:
+                break
+        a, b = TIMES_OF_DAY[i], TIMES_OF_DAY[i + 1]
+        t = min(max((hour - a[1]) / (b[1] - a[1]), 0.0), 1.0)
+
+        def mix(x, y):
+            return x + (y - x) * t
+
+        def mixColor(x, y):
+            return LColor(*[mix(x[k], y[k]) for k in range(3)], 1)
+
+        azimuth = math.radians(mix(a[2], b[2]))
+        elevation = math.radians(mix(a[3], b[3]))
+        sunColor = mixColor(a[4], b[4])
+        ambientColor = mixColor(a[5], b[5])
+        skyColor = mixColor(a[6], b[6])
+
+        # This points from the ground toward the sun.
+        sunDirection = LVector3(math.cos(elevation) * math.cos(azimuth),
+                                math.cos(elevation) * math.sin(azimuth),
+                                math.sin(elevation))
+
+        self.directionalLight.setDirection(-sunDirection)
+        self.directionalLight.setColor(sunColor)
+        self.directionalLight.setSpecularColor(sunColor)
+        self.ambientLight.setColor(ambientColor)
+        self.setBackgroundColor(skyColor)
+
+        # The ray traced shadows do their own lighting, so tell the shader
+        # where the sun is and what color the light has.
+        self.environ.setShaderInput("sunDirection", sunDirection)
+        self.environ.setShaderInput("sunColor", sunColor.getXyz())
+        self.environ.setShaderInput("ambientColor", ambientColor.getXyz())
+        self.updateFeatureText()
+
+    # Jumps to the next time of day in TIMES_OF_DAY.
+    def cycleTimeOfDay(self):
+        for name, hour, *rest in TIMES_OF_DAY:
+            if hour > self.hour + 0.01:
+                self.setTimeOfDay(hour)
+                return
+        self.setTimeOfDay(TIMES_OF_DAY[0][1])
+
+    # Moves the time of day by a number of hours.
+    def stepTimeOfDay(self, hours):
+        self.setTimeOfDay(min(max(self.hour + hours, TIMES_OF_DAY[0][1]),
+                              TIMES_OF_DAY[-1][1]))
 
     # Enables or disables upscaling the 3-D scene.
     def toggleUpscaler(self):
@@ -330,6 +422,12 @@ class RoamingRalphDemo(ShowBase):
         else:
             self.inst10.text = "[3]: Ray Traced Shadows: %s" % ("On" if self.rtEnabled else "Off")
         self.inst11.text = "[4]: Frame Rate Cap (60 fps): %s" % ("On" if self.frameRateCap else "Off")
+        for name, hour, *rest in TIMES_OF_DAY:
+            if abs(hour - self.hour) < 0.01:
+                break
+        else:
+            name = "%d:%02d" % (self.hour, (self.hour % 1) * 60)
+        self.inst12.text = "[T]: Time of Day ([ and ] to adjust): %s" % (name)
 
     # Records the state of the arrow keys
     def setKey(self, key, value):
