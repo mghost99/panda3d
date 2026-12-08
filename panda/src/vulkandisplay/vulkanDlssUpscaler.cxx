@@ -13,6 +13,8 @@
 
 #include "vulkanDlssUpscaler.h"
 
+#include <algorithm>
+
 #ifdef HAVE_DLSS
 
 #include "vulkanGraphicsStateGuardian.h"
@@ -353,11 +355,10 @@ evaluate(GraphicsStateGuardian *gsg) {
                                                VK_ACCESS_2_SHADER_READ_BIT, false);
   VulkanTextureContext *m = vkgsg->use_texture(motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stage,
                                                VK_ACCESS_2_SHADER_READ_BIT, false);
-  VulkanTextureContext *o = vkgsg->use_texture(output, VK_IMAGE_LAYOUT_GENERAL, stage,
-                                               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT, true);
-  if (!c || !d || !m || !o || c->_image == VK_NULL_HANDLE || d->_image == VK_NULL_HANDLE ||
-      m->_image == VK_NULL_HANDLE || o->_image == VK_NULL_HANDLE) {
-    // The inputs have not been rendered yet.
+  if (!c || !d || !m || c->_image == VK_NULL_HANDLE || d->_image == VK_NULL_HANDLE ||
+      m->_image == VK_NULL_HANDLE) {
+    // The inputs have not been rendered yet.  The output texture keeps its
+    // clear color.
     return;
   }
   int rw = get_render_width(), rh = get_render_height();
@@ -366,8 +367,15 @@ evaluate(GraphicsStateGuardian *gsg) {
       motion->get_x_size() < rw || motion->get_y_size() < rh) {
     // An input, such as a color source set by the application, has not yet
     // followed a change of the render size.  Skip this frame, and start over
-    // with a fresh history once the sizes agree.
+    // with a fresh history once the sizes agree.  Rather than showing the
+    // stale or undefined contents of the output, stretch the color image.
     reset_history();
+    stretch_color(vkgsg, color, output);
+    return;
+  }
+  VulkanTextureContext *o = vkgsg->use_texture(output, VK_IMAGE_LAYOUT_GENERAL, stage,
+                                               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT, true);
+  if (o == nullptr || o->_image == VK_NULL_HANDLE) {
     return;
   }
   vkgsg->flush_barriers();
@@ -425,10 +433,46 @@ evaluate(GraphicsStateGuardian *gsg) {
     // Recreate the feature on the next frame rather than giving up.
     NVSDK_NGX_VULKAN_ReleaseFeature(_feature);
     _feature = nullptr;
+    stretch_color(vkgsg, color, output);
     return;
   }
   // DLSS writes the output as a storage image; transition it so that it can
   // be sampled by the card that displays it.
+  vkgsg->use_texture(output, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                     VK_ACCESS_2_SHADER_READ_BIT, false);
+  vkgsg->flush_barriers();
+}
+
+/**
+ * Fills the output texture with the color image, stretched to the output size,
+ * for a frame that DLSS can't upscale.
+ */
+void VulkanDlssUpscaler::
+stretch_color(VulkanGraphicsStateGuardian *vkgsg, Texture *color, Texture *output) {
+  VulkanTextureContext *c = vkgsg->use_texture(color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                               VK_PIPELINE_STAGE_2_BLIT_BIT,
+                                               VK_ACCESS_2_TRANSFER_READ_BIT, false);
+  VulkanTextureContext *o = vkgsg->use_texture(output, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                               VK_PIPELINE_STAGE_2_BLIT_BIT,
+                                               VK_ACCESS_2_TRANSFER_WRITE_BIT, true);
+  if (c == nullptr || o == nullptr || c->_image == VK_NULL_HANDLE || o->_image == VK_NULL_HANDLE) {
+    return;
+  }
+  vkgsg->flush_barriers();
+
+  VkImageBlit region = {};
+  region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+  region.srcSubresource.layerCount = 1;
+  region.srcOffsets[1].x = std::min((int)c->_extent.width, get_render_width());
+  region.srcOffsets[1].y = std::min((int)c->_extent.height, get_render_height());
+  region.srcOffsets[1].z = 1;
+  region.dstSubresource = region.srcSubresource;
+  region.dstOffsets[1].x = (int)o->_extent.width;
+  region.dstOffsets[1].y = (int)o->_extent.height;
+  region.dstOffsets[1].z = 1;
+  vkCmdBlitImage(vkgsg->get_command_buffer(), c->_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 o->_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+
   vkgsg->use_texture(output, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                      VK_ACCESS_2_SHADER_READ_BIT, false);
   vkgsg->flush_barriers();

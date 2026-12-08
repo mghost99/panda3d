@@ -50,6 +50,8 @@ public:
   virtual bool has_output_texture() const override;
 
 private:
+  void stretch_color(VulkanGraphicsStateGuardian *vkgsg, Texture *color, Texture *output);
+
   VulkanGraphicsStateGuardian *_gsg;
   NVSDK_NGX_Parameter *_params;
   NVSDK_NGX_Handle *_feature;

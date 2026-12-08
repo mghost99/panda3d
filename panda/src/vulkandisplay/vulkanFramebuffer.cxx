@@ -240,6 +240,12 @@ begin_rendering(VulkanGraphicsStateGuardian *vkgsg, DrawableRegion *region, bool
         color_attachment.clearValue.color.float32[2] = clear_color[2];
         color_attachment.clearValue.color.float32[3] = clear_color[3];
         color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      } else if (_clear_undefined_color) {
+        color_attachment.clearValue.color.float32[0] = 0.0f;
+        color_attachment.clearValue.color.float32[1] = 0.0f;
+        color_attachment.clearValue.color.float32[2] = 0.0f;
+        color_attachment.clearValue.color.float32[3] = 1.0f;
+        color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
       } else {
         color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
       }

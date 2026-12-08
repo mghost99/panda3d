@@ -105,6 +105,11 @@ public:
   Config _config;
   uint32_t _config_id = 0;
 
+  // If true, color attachments that are not cleared by the region are cleared
+  // to black rather than left undefined.  Set for windows, so that parts of
+  // the swapchain image that are not drawn never show garbage.
+  bool _clear_undefined_color = false;
+
   small_vector<Attachment, 2> _attachments;
 };
 

@@ -722,6 +722,7 @@ create_swapchain() {
     std::clamp((uint32_t)_size[0], surf_caps.minImageExtent.width, surf_caps.maxImageExtent.width),
     std::clamp((uint32_t)_size[1], surf_caps.minImageExtent.height, surf_caps.maxImageExtent.height));
   _framebuffer._size = _swapchain_size;
+  _framebuffer._clear_undefined_color = true;
   _swapchain_req_size = _size;
   if (_swapchain_size != _size && vulkandisplay_cat.is_debug()) {
     vulkandisplay_cat.debug()
