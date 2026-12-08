@@ -230,9 +230,9 @@ class RoamingRalphDemo(ShowBase):
             # to the acceleration structures of the RayTracingScene, which can
             # then be passed to a shader.  The shader traces a ray from each
             # point of the terrain toward the sun to find out whether it is in
-            # shadow, and darkens it if so.  Ralph is included as well, so that he casts a shadow;
-            # since he is animated, the acceleration structure of his mesh is
-            # refitted whenever his vertices move.
+            # shadow, and darkens it if so.  Ralph is included as well, so
+            # that he casts a shadow; since he is animated, the acceleration
+            # structure of his mesh is refitted whenever his vertices move.
             self.environ.setRayTraced()
             self.ralph.setRayTraced()
             self.rtShader = Shader.load(Shader.SL_GLSL,
