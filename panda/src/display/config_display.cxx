@@ -490,6 +490,15 @@ ConfigVariableColor background_color
  PRC_DESC("Specifies the rgb(a) value of the default background color for a "
           "new window or offscreen buffer."));
 
+ConfigVariableBool precompile_shaders
+("precompile-shaders", false,
+ PRC_DESC("Set this true to call GraphicsStateGuardian::precompile_shaders() "
+          "on the scene of each display region when a window or buffer is "
+          "first rendered.  An application may instead call that method "
+          "itself, for example while showing a loading screen.  Together with "
+          "model-cache-dir, this means that the shaders need not be compiled "
+          "again in later sessions."));
+
 ConfigVariableString default_upscaler
 ("upscaler", "none",
  PRC_DESC("The upscaler with which ShowBase renders the 3-D scene of the main "

@@ -2682,6 +2682,21 @@ ensure_generated_shader(const RenderState *state) {
 }
 
 /**
+ * Compiles the shaders that are needed to render the given scene with this
+ * GSG, including those made by the shader generator, and prepares its
+ * textures and vertex buffers, so that this need not happen while rendering
+ * the first frame that shows the scene.  This may be called while showing a
+ * loading screen, for example.  If model-cache-dir is set, the compiled
+ * shaders are also stored on disk, so that later sessions can load them
+ * instead of compiling them again.  See also precompile-shaders.
+ */
+void GraphicsStateGuardian::
+precompile_shaders(const NodePath &scene) {
+  nassertv(!scene.is_empty());
+  NodePath(scene).prepare_scene(this);
+}
+
+/**
  * Returns the name of the upscaler back-end that Upscaler::make("auto")
  * selects for this GSG, such as "dlss", or "none" if this GSG supports none.
  */

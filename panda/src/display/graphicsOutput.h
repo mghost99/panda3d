@@ -345,6 +345,7 @@ protected:
   PT(GeomNode) _texture_card;
   PT(AsyncFuture) _trigger_copy;
   PT(Upscaler) _upscaler;
+  bool _precompiled_shaders = false;
 
   class RenderTexture {
   public:

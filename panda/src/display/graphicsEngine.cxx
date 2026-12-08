@@ -791,10 +791,16 @@ render_frame() {
               }
               if (!scene.is_empty()) {
                 scene.get_bounds(current_thread);
+
+                if (precompile_shaders && !win->_precompiled_shaders &&
+                    win->get_gsg() != nullptr) {
+                  win->get_gsg()->precompile_shaders(scene);
+                }
               }
             }
           }
         }
+        win->_precompiled_shaders = true;
       }
     }
     _windows = std::move(new_windows);
