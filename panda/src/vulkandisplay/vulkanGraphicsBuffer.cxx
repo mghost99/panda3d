@@ -364,10 +364,14 @@ create_attachment(RenderTexturePlane plane, VkFormat format, Texture *texture) {
     DCAST_INTO_R(tc, texture->prepare_now(vkgsg->get_prepared_objects(), vkgsg), false);
 
     if (tc->needs_recreation()) {
+      // The old image may still be used by the frame being recorded, or by
+      // the last one, if it has not finished yet.  Otherwise, nothing uses it.
       if (vkgsg->_frame_data != nullptr) {
         tc->release(*vkgsg->_frame_data);
-      } else {
+      } else if (vkgsg->_last_frame_data != nullptr) {
         tc->release(*vkgsg->_last_frame_data);
+      } else {
+        tc->destroy_now(vkgsg->_device);
       }
       if (!vkgsg->create_texture(tc)) {
         return false;
