@@ -198,6 +198,12 @@ get_matrix_deps(StateMatrix inp) {
       inp == SM_view_to_apiclip_x) {
     dep |= D_view_transform;
   }
+  if (inp == SM_apiview_to_view ||
+      inp == SM_view_to_apiview) {
+    // These only change with the coordinate system, but they still have to be
+    // fetched into the matrix cache, which is only updated for altered deps.
+    dep |= D_view_transform;
+  }
   if (inp == SM_mat_constant_x ||
       inp == SM_vec_constant_x ||
       inp == SM_view_x_to_view ||
