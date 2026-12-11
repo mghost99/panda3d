@@ -98,7 +98,9 @@ VulkanGraphicsStateGuardian::
 VulkanGraphicsStateGuardian(GraphicsEngine *engine, VulkanGraphicsPipe *pipe,
                             VulkanGraphicsStateGuardian *share_with,
                             uint32_t queue_family_index) :
-  GraphicsStateGuardian(CS_default, engine, pipe),
+  // Like the OpenGL renderer, use a right-handed Y-up camera space, so that
+  // view-space shader inputs (p3d_ModelViewMatrix etc.) match between the two.
+  GraphicsStateGuardian(CS_yup_right, engine, pipe),
   _graphics_queue_family_index(queue_family_index)
 {
 }
@@ -3733,7 +3735,12 @@ calc_projection_mat(const Lens *lens) {
      0, 0, 0.5, 0,
      0, 0, 0.5, 1);
 
-  LMatrix4 result = lens->get_projection_mat(_current_stereo_channel) * rescale_mat;
+  // The lens matrix expects its own coordinate system, whereas our camera
+  // space is right-handed Y-up, so convert to it first, as OpenGL does.
+  LMatrix4 result =
+    LMatrix4::convert_mat(_internal_coordinate_system,
+                          lens->get_coordinate_system()) *
+    lens->get_projection_mat(_current_stereo_channel) * rescale_mat;
 
   if (!_scene_setup->get_inverted()) {
     // Vulkan uses an upside down coordinate system.
