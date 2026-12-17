@@ -124,7 +124,7 @@ public:
 
       // 4 bits
       PS_cull_face_mode_shift = 14,
-      PS_cull_face_mode_mask = 1 << PS_cull_face_mode_shift,
+      PS_cull_face_mode_mask = 15 << PS_cull_face_mode_shift,
 
       // 5 bits
       PS_logic_op_shift = 18,

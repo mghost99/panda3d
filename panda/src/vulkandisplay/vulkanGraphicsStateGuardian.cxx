@@ -1029,6 +1029,18 @@ reset() {
     _supported_shader_caps |= Shader::C_storage_buffer;
   }
 
+  // Every Vulkan implementation runs vertex and fragment shaders; report the
+  // shader model matching the optional stages, as code written for the
+  // OpenGL renderer uses it to decide whether to use its shaders.
+  if (features.tessellationShader) {
+    _shader_model = SM_50;
+  } else if (features.geometryShader) {
+    _shader_model = SM_40;
+  } else {
+    _shader_model = SM_30;
+  }
+  _auto_detect_shader_model = _shader_model;
+
   _max_color_targets = limits.maxColorAttachments;
   _supports_dual_source_blending = (features.dualSrcBlend != VK_FALSE);
 
@@ -1407,6 +1419,13 @@ use_texture(Texture *texture, VkImageLayout layout,
   // Otherwise, we would have to invalidate the descriptor sets.
   if (tc->_read_seq < _render_cmd._seq) {
     if (tc->was_modified()) {
+      if (!discard && !texture->has_ram_image() &&
+          texture->might_have_ram_image()) {
+        // Read a texture that hasn't been yet (preload-textures off), so
+        // that we know its size.
+        texture->get_ram_image();
+      }
+
       if (tc->needs_recreation()) {
         tc->release(get_frame_data());
         if (!create_texture(tc)) {
@@ -2438,6 +2457,13 @@ update_texture(TextureContext *tc, bool force, CompletionToken token) {
   // internal uses should go through use_texture().
 
   if (vtc->was_modified()) {
+    // A texture whose image hasn't been read yet (preload-textures off) only
+    // knows its size once it has been, so read it before checking the size.
+    Texture *texture = vtc->get_texture();
+    if (!texture->has_ram_image() && texture->might_have_ram_image()) {
+      texture->get_ram_image();
+    }
+
     if (vtc->needs_recreation()) {
       // We need to recreate the image entirely.
       vtc->release(get_frame_data());

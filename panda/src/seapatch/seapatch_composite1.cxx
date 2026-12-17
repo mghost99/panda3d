@@ -4,4 +4,5 @@
 #include "seaPatchRoot.cxx"
 #include "seaPatchNode.cxx"
 #include "cLerpSeaPatchInterval.cxx"
+#include "seaPatchFFT.cxx"
 

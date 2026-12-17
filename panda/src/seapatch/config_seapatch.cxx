@@ -5,6 +5,7 @@
 #include "seaPatchRoot.h"
 #include "seaPatchNode.h"
 #include "cLerpSeaPatchInterval.h"
+#include "seaPatchFFT.h"
 
 #include "dconfig.h"
 
@@ -38,5 +39,6 @@ init_libseapatch() {
   SeaPatchRoot::init_type();
   SeaPatchNode::init_type();
   CLerpSeaPatchInterval::init_type();
+  SeaPatchFFT::init_type();
 }
 

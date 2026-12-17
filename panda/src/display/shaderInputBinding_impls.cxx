@@ -3479,7 +3479,7 @@ make_binding_cg(const InternalName *name, const ShaderType *type) {
       shader_cat.warning()
         << "Parameter " << *name << ": use of a texture suffix is deprecated.\n";
     }
-    if (!expect_num_words(name, type, 2)) {
+    else if (!expect_num_words(name, type, 2)) {
       return nullptr;
     }
     if (type->as_sampled_image() == nullptr) {
