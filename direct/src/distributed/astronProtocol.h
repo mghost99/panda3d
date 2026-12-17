@@ -1,0 +1,179 @@
+/**
+ * PANDA 3D SOFTWARE
+ * Copyright (c) Carnegie Mellon University.  All rights reserved.
+ *
+ * All use of this software is subject to the terms of the revised BSD
+ * license.  You should have received a copy of this license along
+ * with this source code in a file named "LICENSE."
+ *
+ * @file astronProtocol.h
+ * @author mghost99
+ * @date 2026-12-15
+ */
+
+#ifndef ASTRONPROTOCOL_H
+#define ASTRONPROTOCOL_H
+
+// The dcparser headers need WITHIN_PANDA to pick the Panda types over their
+// standalone ones; every program that links Panda wants that.
+#ifndef WITHIN_PANDA
+#define WITHIN_PANDA
+#endif
+
+#include "directbase.h"
+#include "dcbase.h"
+
+/**
+ * The message types and constants of Astron's client and internal protocols,
+ * with the same names as direct.distributed.MsgTypes.  The values are
+ * Astron's; the few additions (marked) are options a cluster can turn on and
+ * that a stock Astron never sends.
+ */
+class EXPCL_DIRECT_DISTRIBUTED AstronProtocol {
+PUBLISHED:
+  enum MessageType {
+    // Client <-> client agent.
+    CLIENT_HELLO = 1,
+    CLIENT_HELLO_RESP = 2,
+    CLIENT_DISCONNECT = 3,
+    CLIENT_EJECT = 4,
+    CLIENT_HEARTBEAT = 5,
+    CLIENT_OBJECT_SET_FIELD = 120,
+    CLIENT_OBJECT_SET_FIELDS = 121,
+    CLIENT_OBJECT_LEAVING = 132,
+    CLIENT_OBJECT_LOCATION = 140,
+    CLIENT_ENTER_OBJECT_REQUIRED = 142,
+    CLIENT_ENTER_OBJECT_REQUIRED_OTHER = 143,
+    CLIENT_OBJECT_LEAVING_OWNER = 161,
+    CLIENT_ENTER_OBJECT_REQUIRED_OWNER = 172,
+    CLIENT_ENTER_OBJECT_REQUIRED_OTHER_OWNER = 173,
+    CLIENT_ADD_INTEREST = 200,
+    CLIENT_ADD_INTEREST_MULTIPLE = 201,
+    CLIENT_REMOVE_INTEREST = 203,
+    CLIENT_DONE_INTEREST_RESP = 204,
+
+    // Message director control messages.
+    CONTROL_ADD_CHANNEL = 9000,
+    CONTROL_REMOVE_CHANNEL = 9001,
+    CONTROL_ADD_RANGE = 9002,
+    CONTROL_REMOVE_RANGE = 9003,
+    CONTROL_ADD_POST_REMOVE = 9010,
+    CONTROL_CLEAR_POST_REMOVES = 9011,
+    CONTROL_SET_CON_NAME = 9012,
+    CONTROL_SET_CON_URL = 9013,
+    CONTROL_LOG_MESSAGE = 9014,
+
+    // Client agent, addressed by a client's channel.
+    CLIENTAGENT_SET_STATE = 1000,
+    CLIENTAGENT_SET_CLIENT_ID = 1001,
+    CLIENTAGENT_SEND_DATAGRAM = 1002,
+    CLIENTAGENT_EJECT = 1004,
+    CLIENTAGENT_DROP = 1005,
+    CLIENTAGENT_DECLARE_OBJECT = 1010,
+    CLIENTAGENT_UNDECLARE_OBJECT = 1011,
+    CLIENTAGENT_ADD_SESSION_OBJECT = 1012,
+    CLIENTAGENT_REMOVE_SESSION_OBJECT = 1013,
+    CLIENTAGENT_SET_FIELDS_SENDABLE = 1014,
+    CLIENTAGENT_OPEN_CHANNEL = 1100,
+    CLIENTAGENT_CLOSE_CHANNEL = 1101,
+    CLIENTAGENT_ADD_POST_REMOVE = 1110,
+    CLIENTAGENT_CLEAR_POST_REMOVES = 1111,
+    CLIENTAGENT_ADD_INTEREST = 1200,
+    CLIENTAGENT_ADD_INTEREST_MULTIPLE = 1201,
+    CLIENTAGENT_REMOVE_INTEREST = 1203,
+    // Addition: where a client's "eyes" are in a spatial zone.
+    CLIENTAGENT_SET_SPATIAL_VIEW = 1300,
+
+    // State server.
+    STATESERVER_CREATE_OBJECT_WITH_REQUIRED = 2000,
+    STATESERVER_CREATE_OBJECT_WITH_REQUIRED_OTHER = 2001,
+    STATESERVER_DELETE_AI_OBJECTS = 2009,
+    STATESERVER_OBJECT_GET_FIELD = 2010,
+    STATESERVER_OBJECT_GET_FIELD_RESP = 2011,
+    STATESERVER_OBJECT_GET_FIELDS = 2012,
+    STATESERVER_OBJECT_GET_FIELDS_RESP = 2013,
+    STATESERVER_OBJECT_GET_ALL = 2014,
+    STATESERVER_OBJECT_GET_ALL_RESP = 2015,
+    STATESERVER_OBJECT_SET_FIELD = 2020,
+    STATESERVER_OBJECT_SET_FIELDS = 2021,
+    STATESERVER_OBJECT_DELETE_FIELD_RAM = 2030,
+    STATESERVER_OBJECT_DELETE_FIELDS_RAM = 2031,
+    STATESERVER_OBJECT_DELETE_RAM = 2032,
+    STATESERVER_OBJECT_SET_LOCATION = 2040,
+    STATESERVER_OBJECT_CHANGING_LOCATION = 2041,
+    STATESERVER_OBJECT_ENTER_LOCATION_WITH_REQUIRED = 2042,
+    STATESERVER_OBJECT_ENTER_LOCATION_WITH_REQUIRED_OTHER = 2043,
+    STATESERVER_OBJECT_GET_LOCATION = 2044,
+    STATESERVER_OBJECT_GET_LOCATION_RESP = 2045,
+    STATESERVER_OBJECT_SET_AI = 2050,
+    STATESERVER_OBJECT_CHANGING_AI = 2051,
+    STATESERVER_OBJECT_ENTER_AI_WITH_REQUIRED = 2052,
+    STATESERVER_OBJECT_ENTER_AI_WITH_REQUIRED_OTHER = 2053,
+    STATESERVER_OBJECT_GET_AI = 2054,
+    STATESERVER_OBJECT_GET_AI_RESP = 2055,
+    STATESERVER_OBJECT_SET_OWNER = 2060,
+    STATESERVER_OBJECT_CHANGING_OWNER = 2061,
+    STATESERVER_OBJECT_ENTER_OWNER_WITH_REQUIRED = 2062,
+    STATESERVER_OBJECT_ENTER_OWNER_WITH_REQUIRED_OTHER = 2063,
+    STATESERVER_OBJECT_GET_ZONE_OBJECTS = 2100,
+    STATESERVER_OBJECT_GET_ZONES_OBJECTS = 2102,
+    STATESERVER_OBJECT_GET_CHILDREN = 2104,
+    STATESERVER_OBJECT_DELETE_ZONE = 2120,
+    STATESERVER_OBJECT_DELETE_ZONES = 2122,
+    STATESERVER_OBJECT_DELETE_CHILDREN = 2124,
+
+    // Database state server.
+    DBSS_OBJECT_ACTIVATE_WITH_DEFAULTS = 2200,
+    DBSS_OBJECT_ACTIVATE_WITH_DEFAULTS_OTHER = 2201,
+    DBSS_OBJECT_GET_ACTIVATED = 2207,
+    DBSS_OBJECT_GET_ACTIVATED_RESP = 2208,
+    DBSS_OBJECT_DELETE_FIELD_DISK = 2230,
+    DBSS_OBJECT_DELETE_FIELDS_DISK = 2231,
+    DBSS_OBJECT_DELETE_DISK = 2232,
+
+    // Database server.
+    DBSERVER_CREATE_OBJECT = 3000,
+    DBSERVER_CREATE_OBJECT_RESP = 3001,
+    DBSERVER_OBJECT_GET_FIELD = 3010,
+    DBSERVER_OBJECT_GET_FIELD_RESP = 3011,
+    DBSERVER_OBJECT_GET_FIELDS = 3012,
+    DBSERVER_OBJECT_GET_FIELDS_RESP = 3013,
+    DBSERVER_OBJECT_GET_ALL = 3014,
+    DBSERVER_OBJECT_GET_ALL_RESP = 3015,
+    DBSERVER_OBJECT_SET_FIELD = 3020,
+    DBSERVER_OBJECT_SET_FIELDS = 3021,
+    DBSERVER_OBJECT_DELETE_FIELD = 3030,
+    DBSERVER_OBJECT_DELETE_FIELDS = 3031,
+    DBSERVER_OBJECT_DELETE = 3032,
+  };
+
+  // The states of a client connection, for CLIENTAGENT_SET_STATE.
+  enum ClientState {
+    CS_new = 0,
+    CS_anonymous = 1,
+    CS_established = 2,
+  };
+
+  // The message director's own channel, which CONTROL_ messages go to.
+  static constexpr CHANNEL_TYPE control_channel = 1;
+
+  // The channel of a location (parent, zone): an AI subscribed to it hears
+  // about every object that enters it.
+  static constexpr CHANNEL_TYPE get_location_channel(DOID_TYPE parent, ZONEID_TYPE zone) {
+    return ((CHANNEL_TYPE)parent << 32) | (CHANNEL_TYPE)zone;
+  }
+
+  // Astron's convention for the channel of a logged-in client: the account
+  // id in the high 32 bits and the avatar id in the low ones.
+  static constexpr CHANNEL_TYPE get_puppet_channel(DOID_TYPE account, DOID_TYPE avatar) {
+    return ((CHANNEL_TYPE)account << 32) | (CHANNEL_TYPE)avatar;
+  }
+  static constexpr DOID_TYPE get_account_id(CHANNEL_TYPE sender) {
+    return (DOID_TYPE)(sender >> 32);
+  }
+  static constexpr DOID_TYPE get_avatar_id(CHANNEL_TYPE sender) {
+    return (DOID_TYPE)(sender & 0xffffffffu);
+  }
+};
+
+#endif

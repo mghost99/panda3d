@@ -225,9 +225,10 @@ private:
   class EXPCL_DIRECT_DCPARSER StackElement {
   public:
     // As an optimization, we implement operator new and delete here to
-    // minimize allocation overhead during push() and pop().
-    INLINE void *operator new(size_t size);
-    INLINE void operator delete(void *ptr);
+    // minimize allocation overhead during push() and pop().  The free list
+    // is per thread, so packers can run on several threads at once.
+    void *operator new(size_t size);
+    void operator delete(void *ptr);
 
     const DCPackerInterface *_current_parent;
     int _current_field_index;
@@ -235,7 +236,6 @@ private:
     size_t _pop_marker;
     StackElement *_next;
 
-    static StackElement *_deleted_chain;
     static int _num_ever_allocated;
   };
   StackElement *_stack;

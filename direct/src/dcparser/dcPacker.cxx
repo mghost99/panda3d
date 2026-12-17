@@ -25,8 +25,41 @@ using std::ostream;
 using std::ostringstream;
 using std::string;
 
-DCPacker::StackElement *DCPacker::StackElement::_deleted_chain = nullptr;
 int DCPacker::StackElement::_num_ever_allocated = 0;
+
+// The free list of stack elements.  It is per thread, since packers on
+// different threads would otherwise race on it.
+static thread_local DCPacker::StackElement *deleted_chain = nullptr;
+
+/**
+ * Allocates the memory for a new DCPacker::StackElement.  This is specialized
+ * here to provide for fast allocation of these things.
+ */
+void *DCPacker::StackElement::
+operator new(size_t size) {
+  if (deleted_chain != nullptr) {
+    StackElement *obj = deleted_chain;
+    deleted_chain = deleted_chain->_next;
+    return obj;
+  }
+#ifndef NDEBUG
+  _num_ever_allocated++;
+#endif  // NDEBUG
+  return ::operator new(size);
+}
+
+/**
+ * Frees the memory for a deleted DCPacker::StackElement.  This is specialized
+ * here to provide for fast allocation of these things.
+ */
+void DCPacker::StackElement::
+operator delete(void *ptr) {
+  if (ptr != nullptr) {
+    StackElement *obj = (StackElement *)ptr;
+    obj->_next = deleted_chain;
+    deleted_chain = obj;
+  }
+}
 
 /**
  *

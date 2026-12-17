@@ -1101,32 +1101,3 @@ advance() {
   }
 }
 
-/**
- * Allocates the memory for a new DCPacker::StackElement.  This is specialized
- * here to provide for fast allocation of these things.
- */
-INLINE void *DCPacker::StackElement::
-operator new(size_t size) {
-  if (_deleted_chain != nullptr) {
-    StackElement *obj = _deleted_chain;
-    _deleted_chain = _deleted_chain->_next;
-    return obj;
-  }
-#ifndef NDEBUG
-  _num_ever_allocated++;
-#endif  // NDEBUG
-  return ::operator new(size);
-}
-
-/**
- * Frees the memory for a deleted DCPacker::StackElement.  This is specialized
- * here to provide for fast allocation of these things.
- */
-INLINE void DCPacker::StackElement::
-operator delete(void *ptr) {
-  if (ptr != nullptr) {
-    StackElement *obj = (StackElement *)ptr;
-    obj->_next = _deleted_chain;
-    _deleted_chain = obj;
-  }
-}
